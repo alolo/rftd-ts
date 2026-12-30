@@ -27,6 +27,8 @@ import { AchievementsMenuUI } from "./ui/AchievementsMenuUI";
 import { GameOverMenuUI } from "./ui/GameOverMenuUI";
 import { InputMenuUI } from "./ui/InputMenuUI";
 import { ENEMY_PATH, BLOCKED_CELLS } from "./config/mapData";
+import { drawVolumetricMap } from "./mapTerrain";
+import { createPond, type PondController } from "./pond";
 import { HotkeysManager } from "./managers/hotkeysManager";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { WaveController } from "./managers/waveController";
@@ -101,6 +103,7 @@ export class MainScene extends Phaser.Scene {
   // Полевые объекты (не UI-панель)
   public rangeCircle!: Phaser.GameObjects.Graphics;
   public abilityRangeCircle!: Phaser.GameObjects.Graphics;
+  public pond!: PondController;
 
   // --- ГЕТТЕРЫ для обратной совместимости с внешними классами ---
   public get goldText() {
@@ -359,8 +362,7 @@ export class MainScene extends Phaser.Scene {
 
   preload() {
     if (!this.textures.exists("ui")) {
-      this.load.image("map_bg", "./assets/map.png");
-      //this.load.atlasXML("ui", "./assets/ui-2.png", "./assets/ui-2.xml");
+            //this.load.atlasXML("ui", "./assets/ui-2.png", "./assets/ui-2.xml");
       this.load.atlas("ui", "./assets/ui-2.1.png", "./assets/ui-2.1.json");
       this.load.atlas(
         "towers",
@@ -387,8 +389,14 @@ export class MainScene extends Phaser.Scene {
     (window as any).mainScene = this; // чит для консоли на башни
     this.setupStatusBar();
     registerMobTextures(this);
-    this.add.image(0, 0, "map_bg").setOrigin(0, 0);
-    this.drawGrid();
+    drawVolumetricMap(
+      this,
+      this.CELL_SIZE,
+      Math.floor(this.scale.width / this.CELL_SIZE),
+      Math.floor(this.scale.height / this.CELL_SIZE),
+      BLOCKED_CELLS,
+    );
+    this.pond = createPond(this, this.CELL_SIZE);
 
     const maskShape = this.make.graphics({ x: 0, y: 0 });
     maskShape.fillStyle(0xffffff, 1);
@@ -725,6 +733,7 @@ export class MainScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number) {
+    this.pond?.update(time, delta);
     this.mapBuildings?.update();
     if (this.isPaused || this.isGameOver) return;
 
@@ -806,21 +815,6 @@ export class MainScene extends Phaser.Scene {
 
   public showAchievementNotification(name: string) {
     this.notificationUI.showAchievement(name);
-  }
-
-  private drawGrid() {
-    const graphics = this.add.graphics();
-    graphics.lineStyle(0.5, 0xffffff, 0.4);
-
-    for (let x = 0; x <= this.scale.width; x += this.CELL_SIZE) {
-      graphics.moveTo(x, 0);
-      graphics.lineTo(x, this.scale.height);
-    }
-    for (let y = 0; y <= this.scale.height; y += this.CELL_SIZE) {
-      graphics.moveTo(0, y);
-      graphics.lineTo(this.scale.width, y);
-    }
-    graphics.strokePath();
   }
 
   public showQuickBuildIndicator(label: string) {

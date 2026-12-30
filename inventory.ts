@@ -1,6 +1,7 @@
 import * as Phaser from "phaser";
 import { EconomyManager, type CropType } from "./economy";
 import { attachTooltipWithAction } from "./tooltip";
+import { createCurvedTitle } from "./ui/CurvedTitle";
 
 export interface InventorySlot {
   type: ItemType | null;
@@ -122,29 +123,30 @@ export class Inventory {
     this.container.add(banner);
 
     // Группа заголовка: иконка сумки + текст
-    const titleGroup = this.scene.add.container(0, -height / 2 + 5);
+    const titleGroup = this.scene.add.container(0, -height / 2 + 9);
 
     const bagIcon = this.scene.add
       .image(0, 0, "icon", "bag")
       .setDisplaySize(26, 26);
 
-    const titleText = this.scene.add
-      .text(0, 0, "ИНВЕНТАРЬ", {
-        fontSize: "18px",
-        color: "#ffffff",
-        fontStyle: "bold",
-        stroke: "#1f3d1f",
-        strokeThickness: 4,
-      })
-      .setOrigin(0, 0.5);
+    const titleText = createCurvedTitle(
+      this.scene,
+      0,
+      0,
+      "ИНВЕНТАРЬ",
+      800,
+      0.2,
+      false,
+      "18px",
+      "#ffffff",
+      "#1f3d1f",
+      4,
+    );
 
     const gap = 8;
     const iconW = bagIcon.displayWidth;
-    const textW = titleText.width;
-    const totalWidth = iconW + gap + textW;
-    const leftX = -totalWidth / 2;
-    bagIcon.setX(leftX + iconW / 2);
-    titleText.setX(leftX + iconW + gap);
+    const titleBounds = titleText.getBounds();
+    bagIcon.setX(titleBounds.left - gap - iconW / 2 + 4);
 
     titleGroup.add([bagIcon, titleText]);
     this.container.add(titleGroup);

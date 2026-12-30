@@ -1,5 +1,6 @@
 import * as Phaser from "phaser";
 import { Enemy } from "./enemies/enemy";
+import { spawnBasicAttack } from "./towerAttacks";
 
 export const TOWER_DICTIONARY: Record<
   number,
@@ -899,12 +900,12 @@ export class Tower {
 
     const textureName = `${level}_${variant}`;
 
-    this.towerImage = scene.add.image(
-      cellSize / 2,
-      cellSize,
-      "towers",
-      textureName,
-    );
+this.towerImage = scene.add.image(
+  cellSize / 2,
+  cellSize - 6,
+  "towers",
+  textureName,
+);
     this.towerImage.setOrigin(0.5, 1);
     this.towerImage.setScale(this.baseScale);
 
@@ -923,7 +924,7 @@ export class Tower {
     const targets = this.findTargets(enemies);
 
     if (targets.length > 0) {
-      targets.forEach((target) => this.shoot(target, enemies));
+    targets.forEach((target, index) => this.shoot(target, enemies, index, targets.length));
       this.lastFiredTime = time;
     }
   }
@@ -950,7 +951,7 @@ export class Tower {
     return validTargets.slice(0, this.targetCount);
   }
 
-  private shoot(target: Enemy, enemies: Enemy[]) {
+  private shoot(target: Enemy, enemies: Enemy[], shotIndex = 0, shotTotal = 1) {
     const actualDmg = this.getDamage();
     let damage = Phaser.Math.Between(actualDmg.min, actualDmg.max);
 
@@ -1062,6 +1063,8 @@ export class Tower {
       isCrit = true;
     }
 
+    const applyHit = () => {
+    if (target.isDead) return;
     const wasDead = target.isDead;
     target.takeDamage(damage, this.damageType);
 
@@ -1141,102 +1144,6 @@ export class Tower {
         alpha: 0,
         duration: 200,
         onComplete: () => explosion.destroy(),
-      });
-    }
-
-    if (this.bounceTargets > 0) {
-      let currentTarget = target;
-      let bouncesLeft = this.bounceTargets - 1;
-
-      const hitEnemies = new Set<Enemy>();
-      hitEnemies.add(target);
-
-      const bouncePath: { x: number; y: number; enemy?: Enemy }[] = [
-        { x: this.centerX, y: this.centerY },
-        { x: target.x, y: target.y, enemy: target },
-      ];
-
-      while (bouncesLeft > 0) {
-        let nextTarget: Enemy | null = null;
-        let minDist = 150;
-
-        for (const enemy of enemies) {
-          if (enemy.isDead || hitEnemies.has(enemy)) continue;
-
-          const dx = enemy.x - currentTarget.x;
-          const dy = enemy.y - currentTarget.y;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-
-          if (dist <= minDist) {
-            minDist = dist;
-            nextTarget = enemy;
-          }
-        }
-
-        if (!nextTarget) break;
-
-        hitEnemies.add(nextTarget);
-        bouncePath.push({
-          x: nextTarget.x,
-          y: nextTarget.y,
-          enemy: nextTarget,
-        });
-
-        currentTarget = nextTarget;
-        bouncesLeft--;
-      }
-
-      const glaive = this.scene.add.graphics();
-      glaive.fillStyle(0xffd700, 1);
-      glaive.fillCircle(0, 0, 7);
-      glaive.setDepth(16);
-      glaive.setPosition(this.centerX, this.centerY);
-
-      const playBounceAnimation = (step: number) => {
-        if (step >= bouncePath.length) {
-          glaive.destroy();
-          return;
-        }
-        const nextPoint = bouncePath[step];
-
-        const destX =
-          nextPoint.enemy && !nextPoint.enemy.isDead
-            ? nextPoint.enemy.x
-            : nextPoint.x;
-        const destY =
-          nextPoint.enemy && !nextPoint.enemy.isDead
-            ? nextPoint.enemy.y
-            : nextPoint.y;
-
-        this.scene.tweens.add({
-          targets: glaive,
-          x: destX,
-          y: destY,
-          duration: 150,
-          onComplete: () => {
-            if (step >= 2 && nextPoint.enemy && !nextPoint.enemy.isDead) {
-              nextPoint.enemy.takeDamage(damage, this.damageType);
-            }
-            playBounceAnimation(step + 1);
-          },
-        });
-      };
-
-      playBounceAnimation(1);
-    } else {
-      const laser = this.scene.add.graphics();
-      laser.lineStyle(4, this.getFarmColor(this.level), 0.8);
-      laser.beginPath();
-      laser.moveTo(this.centerX, this.centerY);
-      laser.lineTo(target.x, target.y);
-      laser.strokePath();
-      laser.setDepth(4);
-
-      this.scene.tweens.add({
-        targets: laser,
-        alpha: 0,
-        duration: 150,
-        onComplete: () => laser.destroy(),
       });
     }
 
@@ -1624,6 +1531,136 @@ export class Tower {
     ) {
       this.hasNextAttackBuff = true;
     }
+    };
+
+    if (this.bounceTargets > 0) {
+      let currentTarget = target;
+      let bouncesLeft = this.bounceTargets - 1;
+
+      const hitEnemies = new Set<Enemy>();
+      hitEnemies.add(target);
+
+      const bouncePath: { x: number; y: number; enemy?: Enemy }[] = [
+        { x: this.centerX, y: this.centerY },
+        { x: target.x, y: target.y, enemy: target },
+      ];
+
+      while (bouncesLeft > 0) {
+        let nextTarget: Enemy | null = null;
+        let minDist = 150;
+
+        for (const enemy of enemies) {
+          if (enemy.isDead || hitEnemies.has(enemy)) continue;
+
+          const dx = enemy.x - currentTarget.x;
+          const dy = enemy.y - currentTarget.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+
+          if (dist <= minDist) {
+            minDist = dist;
+            nextTarget = enemy;
+          }
+        }
+
+        if (!nextTarget) break;
+
+        hitEnemies.add(nextTarget);
+        bouncePath.push({
+          x: nextTarget.x,
+          y: nextTarget.y,
+          enemy: nextTarget,
+        });
+
+        currentTarget = nextTarget;
+        bouncesLeft--;
+      }
+
+    const glaive = this.scene.add.graphics();
+    glaive.fillStyle(0xffe27a, 1);
+    glaive.fillCircle(0, 0, 6.5);
+    glaive.lineStyle(2.2, 0xffffff, 0.9);
+    glaive.strokeCircle(0, 0, 8);
+    glaive.lineStyle(1.6, 0xffb347, 0.95);
+    glaive.strokeCircle(0, 0, 4);
+    glaive.fillStyle(0xffffff, 0.9);
+    glaive.fillCircle(-2, -2, 1.8);
+    glaive.setDepth(16);
+    glaive.setPosition(this.centerX, this.centerY);
+    this.scene.tweens.add({
+      targets: glaive,
+      angle: 360,
+      duration: 380,
+      repeat: -1,
+    });
+
+    const playBounceAnimation = (step: number) => {
+      if (step >= bouncePath.length) {
+        this.scene.tweens.killTweensOf(glaive);
+        glaive.destroy();
+        return;
+      }
+        const nextPoint = bouncePath[step];
+
+        const destX =
+          nextPoint.enemy && !nextPoint.enemy.isDead
+            ? nextPoint.enemy.x
+            : nextPoint.x;
+        const destY =
+          nextPoint.enemy && !nextPoint.enemy.isDead
+            ? nextPoint.enemy.y
+            : nextPoint.y;
+
+      this.scene.tweens.add({
+        targets: glaive,
+        x: destX,
+        y: destY,
+        duration: 150,
+        ease: "Quad.easeInOut",
+        onComplete: () => {
+          // Вспышка при отскоке.
+          const hit = this.scene.add.graphics({ x: destX, y: destY }).setDepth(17);
+          hit.lineStyle(2, 0xfff0a0, 0.9);
+          for (let k = 0; k < 4; k++) {
+            const a = (k / 4) * Math.PI * 2 + step;
+            hit.lineBetween(Math.cos(a) * 4, Math.sin(a) * 4, Math.cos(a) * 11, Math.sin(a) * 11);
+          }
+          this.scene.tweens.add({
+            targets: hit,
+            scale: 1.6,
+            alpha: 0,
+            duration: 160,
+            onComplete: () => hit.destroy(),
+          });
+          if (step === 1) {
+            applyHit();
+          }
+          if (step >= 2 && nextPoint.enemy && !nextPoint.enemy.isDead) {
+            nextPoint.enemy.takeDamage(damage, this.damageType);
+          }
+            playBounceAnimation(step + 1);
+          },
+        });
+      };
+
+      playBounceAnimation(1);
+  } else {
+    // Основная атака: у каждой башни свой снаряд, траектория и эффект попадания.
+    spawnBasicAttack(this.scene, {
+      x: this.centerX,
+      y: this.centerY - 4,
+      targetX: target.x,
+      targetY: target.y,
+      level: this.level,
+      variant: this.variant,
+      name: this.towerName,
+      damageType: this.damageType,
+      levelColor: this.getFarmColor(this.level),
+      index: shotIndex,
+      total: shotTotal,
+      onImpact: applyHit,
+    });
+  }
+
   }
 
   public applyOwlBuff() {
@@ -1677,7 +1714,7 @@ export class Tower {
 
     const color = this.getFarmColor(this.level);
     const glowX = this.cellSize / 2;
-    const glowY = this.cellSize - 4;
+    const glowY = this.cellSize - 10;
 
     if (isSelected) {
       // ВЫДЕЛЕННОЕ СОСТОЯНИЕ (Ярче и чуть шире)

@@ -1,5 +1,6 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "./main";
+import { createCurvedTitle } from "./ui/CurvedTitle";
 // import { TOWER_DICTIONARY } from "./tower";
 
 export class Informer {
@@ -65,29 +66,30 @@ export class Informer {
     banner.setScale(0.6);
 
     // Группа заголовка: иконка книги + текст
-    const titleGroup = this.scene.add.container(0, -this.MENU_HEIGHT / 2 + 5);
+    const titleGroup = this.scene.add.container(0, -this.MENU_HEIGHT / 2 + 12);
 
     const bookIcon = this.scene.add
       .image(0, 0, "icon", "book")
       .setDisplaySize(26, 26);
 
-    const titleText = this.scene.add
-      .text(0, 0, "ЭНЦИКЛОПЕДИЯ БАШЕН", {
-        fontSize: "18px",
-        color: "#ffffff",
-        fontStyle: "bold",
-        stroke: "#1f3d1f",
-        strokeThickness: 4,
-      })
-      .setOrigin(0, 0.5);
+    const titleText = createCurvedTitle(
+      this.scene,
+      0,
+      0,
+      "ЭНЦИКЛОПЕДИЯ БАШЕН",
+      800,
+      0.32,
+      false,
+      "18px",
+      "#ffffff",
+      "#1f3d1f",
+      4,
+    );
 
     const gap = 8;
     const iconW = bookIcon.displayWidth;
-    const textW = titleText.width;
-    const totalWidth = iconW + gap + textW;
-    const leftX = -totalWidth / 2;
-    bookIcon.setX(leftX + iconW / 2);
-    titleText.setX(leftX + iconW + gap);
+    const titleBounds = titleText.getBounds();
+    bookIcon.setX(titleBounds.left - gap - iconW / 2 + 8);
 
     titleGroup.add([bookIcon, titleText]);
 

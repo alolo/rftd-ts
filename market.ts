@@ -2,6 +2,7 @@ import * as Phaser from "phaser";
 import type { MainScene } from "./main";
 import { Tower } from "./tower";
 import { attachTooltipWithAction } from "./tooltip";
+import { createCurvedTitle } from "./ui/CurvedTitle";
 
 export class Market {
   public container!: Phaser.GameObjects.Container;
@@ -67,15 +68,19 @@ export class Market {
     );
     banner.setScale(0.55);
 
-    const title = this.scene.add
-      .text(0, -this.MENU_HEIGHT / 2 + 10, "МАГАЗИН УЛУЧШЕНИЙ", {
-        fontSize: "18px",
-        color: "#ffffff",
-        fontStyle: "bold",
-        stroke: "#1f3d1f",
-        strokeThickness: 5,
-      })
-      .setOrigin(0.5);
+    const title = createCurvedTitle(
+      this.scene,
+      0,
+      -this.MENU_HEIGHT / 2 + 17,
+      "МАГАЗИН УЛУЧШЕНИЙ",
+      800,
+      0.3,
+      false,
+      "18px",
+      "#ffffff",
+      "#1f3d1f",
+      4,
+    );
 
     // Кнопка закрытия (в правом верхнем углу внутри панели)
     const btnClose = this.scene.add

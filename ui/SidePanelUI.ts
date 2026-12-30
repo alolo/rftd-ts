@@ -5,6 +5,7 @@ import { Crop } from "../Crop";
 import type { Enemy } from "../enemies/enemy";
 import { ActionButton } from "./ActionButton";
 import { attachTooltip } from "../tooltip";
+import { UI_SCALE } from "../uiScale";
 
 export class SidePanelUI {
   public container!: Phaser.GameObjects.Container;
@@ -41,10 +42,13 @@ export class SidePanelUI {
     const panelHeight = this.PANEL_HEIGHT;
     const centerX = this.scene.scale.width / 2;
     const centerY =
-      this.scene.scale.height - panelHeight / 2 - this.PANEL_BOTTOM_MARGIN;
+      this.scene.scale.height -
+      (panelHeight * UI_SCALE) / 2 -
+      this.PANEL_BOTTOM_MARGIN;
 
     this.container = this.scene.add
       .container(centerX, centerY)
+      .setScale(UI_SCALE)
       .setVisible(false)
       .setDepth(50);
 
@@ -307,8 +311,9 @@ export class SidePanelUI {
 
   private computePanelY(targetWorldY: number): number {
     const screenH = this.scene.scale.height;
-    const bottomY = screenH - this.PANEL_HEIGHT / 2 - this.PANEL_BOTTOM_MARGIN;
-    const topY = this.PANEL_HEIGHT / 2 + this.PANEL_TOP_MARGIN;
+    const scaledH = this.PANEL_HEIGHT * UI_SCALE;
+    const bottomY = screenH - scaledH / 2 - this.PANEL_BOTTOM_MARGIN;
+    const topY = scaledH / 2 + this.PANEL_TOP_MARGIN;
     const bottomPanelTop = bottomY - this.PANEL_HEIGHT / 2;
 
     if (targetWorldY > bottomPanelTop) return topY;
@@ -667,7 +672,7 @@ export class SidePanelUI {
       this.towerIconImage.setTexture("towers", "1_1");
     }
 
-    const statusText = enemy.isDead ? " ☠" : "";
+    const statusText = enemy.isDead ? " (мёртв)" : "";
     this.towerTitleText.setText(`${enemy.displayName}${statusText}`);
 
     const resists = enemy.getResistances();

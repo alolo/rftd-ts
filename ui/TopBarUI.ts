@@ -2,6 +2,7 @@ import * as Phaser from "phaser";
 import type { MainScene } from "../main";
 import type { CropType } from "../economy";
 import { attachTooltip } from "../tooltip";
+import { UI_SCALE, uiPx, uiSize } from "../uiScale";
 
 export class TopBarUI {
   public goldText!: Phaser.GameObjects.Text;
@@ -48,7 +49,7 @@ export class TopBarUI {
       .setAlpha(0.9);
 
     const CENTER_Y = 22;
-    const ICON_SIZE = 24;
+    const ICON_SIZE = uiSize(24);
     const ICON_TEXT_GAP = 5;
     const EDGE_PADDING = 20;
     const BURGER_SLOT = 64;
@@ -57,7 +58,7 @@ export class TopBarUI {
     const SLOT_MEDAL = 100;
 
     const labelStyle = {
-      fontSize: "20px",
+      fontSize: uiPx(20),
       color: "#ffffff",
       fontStyle: "bold",
       stroke: "#030303",
@@ -185,7 +186,7 @@ export class TopBarUI {
     const MBTN_GAP = 20;
 
     const menuLabelStyle = {
-      fontSize: "14px",
+      fontSize: uiPx(14),
       color: "#3d2817",
       fontStyle: "bold",
       stroke: "#fff5e0",
@@ -367,14 +368,15 @@ export class TopBarUI {
     this.marketPopupContainer = this.scene.add
       .container(0, 0, popupItems)
       .setDepth(22)
+      .setScale(UI_SCALE)
       .setVisible(false);
   }
 
   private createBurgerButton(centerY: number) {
-    const ICON_SIZE = 32;
+    const ICON_SIZE = uiSize(32);
     const ICON_BASE_SCALE = ICON_SIZE / 128;
     const btnX = this.scene.scale.width - 15 - ICON_SIZE / 2;
-    const BURGER_Y_OFFSET = 60;
+    const BURGER_Y_OFFSET = 60 * UI_SCALE;
 
     this.burgerBtn = this.scene.add
       .image(btnX, centerY + BURGER_Y_OFFSET, "ui_v2", "squareButtonWoodBurger")
@@ -420,9 +422,9 @@ export class TopBarUI {
   }
 
   private createSpeedButton(centerY: number) {
-    const BTN_SIZE = 32;
+    const BTN_SIZE = uiSize(32);
     const btnX = 15 + BTN_SIZE / 2;
-    const BTN_Y_OFFSET = 60;
+    const BTN_Y_OFFSET = 60 * UI_SCALE;
 
     const bg = this.scene.add
       .image(0, 0, "ui_v2", "squareWoodButtonClear")
@@ -430,7 +432,7 @@ export class TopBarUI {
 
     this.speedText = this.scene.add
       .text(0, 0, "x1", {
-        fontSize: "18px",
+        fontSize: uiPx(18),
         color: "#ffffff",
         fontStyle: "bold",
         stroke: "#000000",
@@ -560,8 +562,8 @@ export class TopBarUI {
 
     const POPUP_W = 540;
     const gap = 12;
-    const finalX = this.burgerBtn.x - gap - POPUP_W / 2 - 10;
-    const finalY = this.burgerBtn.y + 50;
+    const finalX = this.burgerBtn.x - gap - (POPUP_W * UI_SCALE) / 2 - 10;
+    const finalY = this.burgerBtn.y + 50 * UI_SCALE;
 
     this.marketPopupContainer.setPosition(finalX + 40, finalY);
     this.marketPopupContainer.setVisible(true);

@@ -267,6 +267,7 @@ export class Enemy {
       slow: this.isSlowed(),
       poison: this.isPoisoned() || this.isInPoisonZone,
       burn: this.isBurning(),
+      stun: this.isStunned,
     });
 
     if (this.isStunned) return;
@@ -405,7 +406,6 @@ export class Enemy {
     if (this.isDead) return;
 
     this.isStunned = true;
-    this.renderer.stunIcon.setVisible(true);
 
     if (this.stunTimer) {
       this.stunTimer.remove(false);
@@ -415,9 +415,8 @@ export class Enemy {
       delay: durationMs,
       callback: () => {
         if (!this.isDead) {
-          this.isStunned = false;
-          this.renderer.stunIcon.setVisible(false);
-          this.stunTimer = null;
+        this.isStunned = false;
+        this.stunTimer = null;
         }
       },
     });

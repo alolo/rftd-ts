@@ -305,7 +305,7 @@ export class EnemyManager {
 
     for (let i = this.skeletons.length - 1; i >= 0; i--) {
       const skel = this.skeletons[i];
-      skel.update(time, this.enemies);
+      skel.update(time, this.enemies, delta);
       if (skel.isDead) this.skeletons.splice(i, 1);
     }
 
@@ -538,46 +538,49 @@ export class EnemyManager {
   ) {
     const isLava = kind === "lava";
 
-    const deepColor = isLava ? 0x5a0800 : 0x031a2e;
-    const midColor = isLava ? 0xc42e00 : 0x1560a0;
-    const brightColor = isLava ? 0xff6600 : 0x2288cc;
-    const crestColor = isLava ? 0xffaa00 : 0x88ccff;
-    const foamColor = isLava ? 0xffdd66 : 0xffffff;
+    // Палитра: вода — холодные бирюзовые тона, лава — раскалённые.
+    const deepColor = isLava ? 0x4a0a00 : 0x063a5e;
+    const midColor = isLava ? 0xb22a00 : 0x0f7ab8;
+    const brightColor = isLava ? 0xff6200 : 0x35b6e8;
+    const crestColor = isLava ? 0xffb21a : 0xaeeaff;
+    const foamColor = isLava ? 0xffe27a : 0xffffff;
+    const sparkleColor = isLava ? 0xfff3b0 : 0xdff8ff;
 
-    const baseWidth = 6;
+    const baseWidth = 7;
     const maxWidth = width;
-    const SEGMENTS = 24;
+    const RIBBON_COUNT = 5;
+    const SEGMENTS = 14;
 
-    const wave = this.scene.add.graphics().setPosition(x, y).setDepth(4);
+    // Graphics поворачиваем на угол атаки: рисуем в локальных координатах,
+    // где +X — направление распространения волны, Y — фронт волны.
+    const wave = this.scene.add.graphics().setPosition(x, y).setRotation(angle).setDepth(4);
 
-    const cosA = Math.cos(angle);
-    const sinA = Math.sin(angle);
-
-    const toWorld = (lx: number, ly: number): [number, number] => [
-      lx * cosA - ly * sinA,
-      lx * sinA + ly * cosA,
-    ];
-
-    // Стабильный «рваный» край (не мерцает)
     const edgeNoise: number[] = [];
     for (let i = 0; i <= SEGMENTS; i++) {
       edgeNoise.push((Math.random() - 0.5) * 2);
     }
 
-    // Пена: кружки, которые текут от башни вдоль потока
+    // Случайные фазы гребней, чтобы волны не были одинаковыми.
+    const ribbonPhases: number[] = [];
+    for (let i = 0; i < RIBBON_COUNT; i++) {
+      ribbonPhases.push(Math.random() * Math.PI * 2);
+    }
+
     interface FoamParticle {
       t0: number;
       side: number;
       speed: number;
       size: number;
+      phase: number;
     }
     const foamParticles: FoamParticle[] = [];
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 34; i++) {
       foamParticles.push({
-        t0: Math.random() * 0.4,
-        side: (Math.random() - 0.5) * 1.8,
-        speed: 0.3 + Math.random() * 0.7,
-        size: 1.5 + Math.random() * 2.5,
+        t0: Math.random(),
+        side: (Math.random() - 0.5) * 1.9,
+        speed: 0.28 + Math.random() * 0.55,
+        size: 1.3 + Math.random() * 2.3,
+        phase: Math.random() * Math.PI * 2,
       });
     }
 
@@ -586,14 +589,13 @@ export class EnemyManager {
     let fading = false;
     let timer: Phaser.Time.TimerEvent | null = null;
 
-    const fillPoly = (pts: [number, number][]) => {
-      if (pts.length < 3) return;
+    const fillPoly = (pts: [number, number][], color: number, alpha: number) => {
+      if (pts.length < 3 || alpha <= 0.01) return;
+      wave.fillStyle(color, alpha);
       wave.beginPath();
-      const [sx, sy] = toWorld(pts[0][0], pts[0][1]);
-      wave.moveTo(sx, sy);
+      wave.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) {
-        const [wx, wy] = toWorld(pts[i][0], pts[i][1]);
-        wave.lineTo(wx, wy);
+        wave.lineTo(pts[i][0], pts[i][1]);
       }
       wave.closePath();
       wave.fillPath();
@@ -601,128 +603,189 @@ export class EnemyManager {
 
     const drawWave = () => {
       wave.clear();
-      if (progress <= 0) return;
+      if (progress <= 0.01) return;
 
-      const alphaAt = (t: number) => {
-        if (t <= 0.7) return 1;
-        return Math.max(0, 1 - (t - 0.7) / 0.3);
-      };
+      const maxExtent = Math.min(1, progress);
+      const halfMax = (baseWidth + (maxWidth - baseWidth) * maxExtent) / 2;
+      // Полупрозрачный след-конус позади гребней.
+      fillPoly(
+        [
+          [0, 0],
+          [length * maxExtent, -halfMax * 0.92],
+          [length * maxExtent, halfMax * 0.92],
+        ],
+        deepColor,
+        0.2,
+      );
 
-      // ── 1. Основа конуса с рваными краями ──
-      for (let i = 0; i < SEGMENTS; i++) {
-        const t1 = i / SEGMENTS;
-        const t2 = (i + 1) / SEGMENTS;
-        if (t1 >= progress) break;
-        const t2c = Math.min(t2, progress);
-
-        const w1 = baseWidth + (maxWidth - baseWidth) * t1;
-        const w2 = baseWidth + (maxWidth - baseWidth) * t2c;
-        const x1 = length * t1;
-        const x2 = length * t2c;
-
-        const a = alphaAt(t2c);
-        const e1 = w1 * 0.15 * edgeNoise[i];
-        const e2 = w2 * 0.15 * edgeNoise[i + 1];
-
-        wave.fillStyle(deepColor, a * 0.9);
-        fillPoly([
-          [x1, -w1 / 2 + e1],
-          [x2, -w2 / 2 + e2],
-          [x2, w2 / 2 + e2 * 0.5],
-          [x1, w1 / 2 + e1 * 0.5],
-        ]);
-
-        wave.fillStyle(midColor, a * 0.95);
-        fillPoly([
-          [x1, -w1 * 0.4 + e1 * 0.6],
-          [x2, -w2 * 0.4 + e2 * 0.6],
-          [x2, w2 * 0.4 - e2 * 0.3],
-          [x1, w1 * 0.4 - e1 * 0.3],
-        ]);
-
-        wave.fillStyle(brightColor, a * 0.7);
-        fillPoly([
-          [x1, -w1 * 0.4 + e1 * 0.6],
-          [x2, -w2 * 0.4 + e2 * 0.6],
-          [x2, -w2 * 0.1],
-          [x1, -w1 * 0.1],
-        ]);
-
-        wave.fillStyle(crestColor, a * 0.85);
-        fillPoly([
-          [x1, -w1 * 0.4 + e1 * 0.6],
-          [x2, -w2 * 0.4 + e2 * 0.6],
-          [x2, -w2 * 0.28],
-          [x1, -w1 * 0.28],
-        ]);
+      // ── Волны Герстнера: острые гребни, плоские ложбины ──
+      interface Ribbon {
+        u: number;
+        index: number;
       }
+      const ribbons: Ribbon[] = [];
+      for (let k = 0; k < RIBBON_COUNT; k++) {
+        let u = (elapsed * 0.00095 + k / RIBBON_COUNT + ribbonPhases[k] / (Math.PI * 2)) % 1;
+        if (u < 0) u += 1;
+        u *= maxExtent;
+        ribbons.push({ u, index: k });
+      }
+      // Дальние гребни рисуем первыми, ближние — поверх.
+      ribbons.sort((a, b) => b.u - a.u);
 
-      // ── 2. Круговые волны давления — расходятся от башни ──
-      // Главный маркер «вид сверху»: кольца на воде
-      const ringCount = 4;
-      for (let r = 0; r < ringCount; r++) {
-        const ringPhase = (elapsed * 0.0015 + r * 0.3) % 1;
-        if (ringPhase < 0.08) continue;
+      for (const ribbon of ribbons) {
+        const u = ribbon.u;
+        const alpha = Math.min(1, u / 0.06) * Math.min(1, (1 - u) / 0.12);
+        if (alpha <= 0.03) continue;
 
-        const ringCenterT = ringPhase * progress;
-        const ringRadius = ringPhase * maxWidth * 0.4;
-        const ringAlpha = (1 - ringPhase) * 0.6;
-        if (ringAlpha < 0.1) continue;
+        const headX = length * u;
+        const halfW = (baseWidth + (maxWidth - baseWidth) * u) / 2;
+        const amp = 4 + halfW * 0.19;
+        const thickBase = 5 + halfW * 0.22;
+        const wavePhase = elapsed * 0.0065 + ribbonPhases[ribbon.index];
 
-        const cx = length * ringCenterT;
+        const front: number[] = [];
+        const backDeep: number[] = [];
+        const backMid: number[] = [];
+        const backBright: number[] = [];
+        const backCrest: number[] = [];
+        const cusps: number[] = [];
+        const envs: number[] = [];
 
-        wave.lineStyle(2, crestColor, ringAlpha);
-        wave.beginPath();
-        const RING_SEGMENTS = 20;
-        for (let s = 0; s <= RING_SEGMENTS; s++) {
-          const theta = (s / RING_SEGMENTS) * Math.PI * 2;
-          const lx = cx + Math.cos(theta) * ringRadius;
-          const ly = Math.sin(theta) * ringRadius * 0.8;
-          const [wx, wy] = toWorld(lx, ly);
-          if (s === 0) wave.moveTo(wx, wy);
-          else wave.lineTo(wx, wy);
+        for (let i = 0; i <= SEGMENTS; i++) {
+          const s = -1 + (i / SEGMENTS) * 2;
+          const env = Math.pow(Math.max(0, 1 - s * s), 0.58);
+          const theta = s * Math.PI * 2.2 + wavePhase;
+          const sinT = Math.sin(theta);
+          // Трохоидальная функция Герстнера: гребень острый (sin^3),
+          // ложбина плоская и пологая.
+          const crestSharp = Math.pow(Math.max(0, sinT), 3);
+          const troughFlat = Math.min(0, sinT) * 0.35;
+          const gerstner = (crestSharp + troughFlat) * amp * (0.4 + 0.6 * env);
+          const fanBulge = env * (5 + halfW * 0.09);
+          const fx = headX + fanBulge + gerstner + env * edgeNoise[i] * 1.5;
+          const thick = thickBase * env * (0.82 + crestSharp * 0.95);
+
+          front.push(fx);
+          backDeep.push(fx - thick * 1.55);
+          backMid.push(fx - thick);
+          backBright.push(fx - thick * 0.56);
+          backCrest.push(fx - thick * 0.2);
+          cusps.push(crestSharp);
+          envs.push(env);
         }
-        wave.strokePath();
+
+        const ly = (i: number) => (-1 + (i / SEGMENTS) * 2) * halfW;
+
+        for (let i = 0; i < SEGMENTS; i++) {
+          const y1 = ly(i);
+          const y2 = ly(i + 1);
+          // Тень-подошва волны.
+          fillPoly(
+            [
+              [front[i], y1],
+              [front[i + 1], y2],
+              [backDeep[i + 1], y2],
+              [backDeep[i], y1],
+            ],
+            deepColor,
+            alpha * 0.55,
+          );
+          // Основное тело.
+          fillPoly(
+            [
+              [front[i], y1],
+              [front[i + 1], y2],
+              [backMid[i + 1], y2],
+              [backMid[i], y1],
+            ],
+            midColor,
+            alpha * 0.92,
+          );
+          // Светлая передняя грань.
+          fillPoly(
+            [
+              [front[i], y1],
+              [front[i + 1], y2],
+              [backBright[i + 1], y2],
+              [backBright[i], y1],
+            ],
+            brightColor,
+            alpha * 0.78,
+          );
+          // Пенистый гребень Герстнера.
+          fillPoly(
+            [
+              [front[i], y1],
+              [front[i + 1], y2],
+              [backCrest[i + 1], y2],
+              [backCrest[i], y1],
+            ],
+            crestColor,
+            alpha * 0.95,
+          );
+        }
+
+        // Барашки пены на острых вершинах гребня + сбегающие струйки.
+        for (let i = 0; i <= SEGMENTS; i++) {
+          if (cusps[i] < 0.2 || envs[i] < 0.25) continue;
+          const y = ly(i);
+          const fx = front[i];
+          const dotR = 1.3 + cusps[i] * 2.2;
+          wave.fillStyle(foamColor, alpha * (0.65 + cusps[i] * 0.35));
+          wave.fillCircle(fx - 1.5, y, dotR);
+          wave.fillStyle(sparkleColor, alpha * 0.8);
+          wave.fillCircle(fx - 1.5 - dotR * 0.3, y - dotR * 0.3, dotR * 0.45);
+          // Пенная дорожка, стекающая с гребня назад.
+          wave.fillStyle(foamColor, alpha * 0.5);
+          wave.fillEllipse(fx - 5 - dotR * 2.4, y + Math.sin(wavePhase + i) * 1.8, dotR * 3.4, dotR * 1.1);
+        }
+
+        // Передний край — тонкая яркая кромка с «заострёнными» выступами.
+        for (let i = 0; i < SEGMENTS; i++) {
+          if (cusps[i] > 0.28 && cusps[i + 1] > 0.28) {
+            const y1 = ly(i);
+            const y2 = ly(i + 1);
+            wave.lineStyle(1.4, sparkleColor, alpha * 0.75);
+            wave.lineBetween(front[i] - 0.5, y1, front[i + 1] - 0.5, y2);
+          }
+        }
       }
 
-      // ── 3. Пена — кружки, текут вдоль потока ──
+      // ── Пенящиеся струи и пузырьки, текущие вдоль волны ──
       for (const fp of foamParticles) {
-        const foamT = (fp.t0 + elapsed * 0.001 * fp.speed) % 1;
-        if (foamT > progress || foamT < 0.05) continue;
+        const foamT = ((fp.t0 + elapsed * 0.001 * fp.speed) % 1) * maxExtent;
+        if (foamT < 0.07) continue;
 
-        const lx = length * foamT;
         const wHere = baseWidth + (maxWidth - baseWidth) * foamT;
-        const ly = fp.side * wHere * 0.4 * 0.85;
+        const lx = length * foamT;
+        const ly = fp.side * wHere * 0.35;
+        const jump = Math.sin(elapsed * 0.008 + fp.phase) * 2;
+        const foamAlpha = Math.sin(foamT * Math.PI) * 0.72;
+        if (foamAlpha < 0.12) continue;
 
-        const foamAlpha = Math.sin(foamT * Math.PI) * 0.8;
-        if (foamAlpha < 0.15) continue;
-
-        const [wx, wy] = toWorld(lx, ly);
+        // Вытянутые вдоль движения пенные штрихи.
         wave.fillStyle(foamColor, foamAlpha);
-        wave.fillCircle(wx, wy, fp.size);
+        wave.fillEllipse(lx, ly, fp.size * 3, fp.size * 1.15);
+        wave.fillStyle(sparkleColor, foamAlpha * 0.85);
+        wave.fillCircle(lx - fp.size * 1.5, ly + jump, fp.size * 0.6);
+        wave.fillStyle(foamColor, foamAlpha * 0.55);
+        wave.fillCircle(lx - fp.size * 3.2, ly - jump, fp.size * 0.42);
       }
 
-      // ── 4. Рваный край — пузыри по периметру ──
+      // ── Пузыри по краям фронта ──
       for (let i = 1; i < SEGMENTS; i += 2) {
-        const t1 = i / SEGMENTS;
-        if (t1 >= progress) break;
-
-        const wHere = baseWidth + (maxWidth - baseWidth) * t1;
-        const xHere = length * t1;
-        const a = 0.7 * alphaAt(t1);
-        if (a < 0.15) continue;
-
+        const u = i / SEGMENTS;
+        if (u >= maxExtent) break;
+        const wHere = baseWidth + (maxWidth - baseWidth) * u;
+        const lx = length * u;
+        const a = 0.6 * Math.min(1, u / 0.08);
+        if (a < 0.12) continue;
         const e = edgeNoise[i] * wHere * 0.12;
-
-        const r1 = 2 + (edgeNoise[i] + 1) * 1.5;
-        const [wx1, wy1] = toWorld(xHere, -wHere * 0.4 + e);
         wave.fillStyle(foamColor, a * 0.7);
-        wave.fillCircle(wx1, wy1, r1);
-
-        const r2 = 2 + (edgeNoise[i] + 1) * 1.5;
-        const [wx2, wy2] = toWorld(xHere, wHere * 0.4 + e * 0.5);
+        wave.fillCircle(lx, -wHere * 0.42 + e, 2 + (edgeNoise[i] + 1) * 1.4);
         wave.fillStyle(foamColor, a * 0.5);
-        wave.fillCircle(wx2, wy2, r2);
+        wave.fillCircle(lx, wHere * 0.42 + e * 0.5, 2 + (edgeNoise[i + 1] + 1) * 1.4);
       }
     };
 
@@ -752,26 +815,30 @@ export class EnemyManager {
       },
     });
 
-    // ── 5. Брызги при вылете ──
-    for (let i = 0; i < 8; i++) {
-      this.scene.time.delayedCall(100 + i * 40, () => {
-        const foamAngle = angle + (Math.random() - 0.5) * 0.8;
-        const foamDist = length * (0.5 + Math.random() * 0.4);
+    // ── Брызги при вылете ──
+    for (let i = 0; i < 10; i++) {
+      this.scene.time.delayedCall(80 + i * 36, () => {
+        const foamAngle = angle + (Math.random() - 0.5) * 0.75;
+        const foamDist = length * (0.35 + Math.random() * 0.55);
         const foamX = x + Math.cos(foamAngle) * foamDist;
         const foamY = y + Math.sin(foamAngle) * foamDist;
 
         const foam = this.scene.add.graphics().setDepth(4);
         foam.fillStyle(foamColor, 0.9);
-        foam.fillCircle(0, 0, 2 + Math.random() * 2);
+        foam.fillEllipse(0, 0, 5 + Math.random() * 4, 2.5 + Math.random() * 2);
+        foam.fillStyle(sparkleColor, 0.85);
+        foam.fillCircle(-1, -1, 1.2 + Math.random() * 1.2);
         foam.setPosition(foamX, foamY);
+        foam.setRotation(foamAngle);
 
         this.scene.tweens.add({
           targets: foam,
-          x: foamX + Math.cos(foamAngle) * (15 + Math.random() * 20),
-          y: foamY + Math.sin(foamAngle) * (15 + Math.random() * 20),
+          x: foamX + Math.cos(foamAngle) * (18 + Math.random() * 25),
+          y: foamY + Math.sin(foamAngle) * (18 + Math.random() * 25),
           alpha: { from: 0.9, to: 0 },
-          scale: 0.4,
-          duration: 400 + Math.random() * 200,
+          scaleX: 0.5,
+          scaleY: 0.5,
+          duration: 420 + Math.random() * 220,
           ease: "Quad.easeOut",
           onComplete: () => foam.destroy(),
         });

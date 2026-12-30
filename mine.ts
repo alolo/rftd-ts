@@ -12,6 +12,7 @@ export class Mine {
   private container: Phaser.GameObjects.Container;
   private isExploding: boolean = false;
   private spawnTween: Phaser.Tweens.Tween | null = null;
+  private extraTweens: Phaser.Tweens.Tween[] = [];
 
   constructor(
     scene: Phaser.Scene,
@@ -26,28 +27,163 @@ export class Mine {
     this.damage = damage;
     this.radius = radius;
 
-    // Рисуем мину: черный кружок с красной обводкой и иконкой
-    const bg = scene.add.graphics();
-    bg.fillStyle(0x222222, 1);
-    bg.fillCircle(0, 0, 10);
-    bg.lineStyle(2, 0xff0000, 1);
-    bg.strokeCircle(0, 0, 10);
+    // Мультяшная рогатая мина: тёмный металлический корпус,
+    // вращающиеся шипы, пульсирующее красное кольцо и мигающий фонарь.
+    const shadow = scene.add.graphics();
+    shadow.fillStyle(0x000000, 0.32);
+    shadow.fillEllipse(0, 6, 32, 11);
 
-    const text = scene.add.text(0, 0, "", { fontSize: "12px" }).setOrigin(0.5);
+    const glow = scene.add.graphics();
+    glow.fillStyle(0xff3b30, 0.12);
+    glow.fillCircle(0, 0, 21);
+    glow.fillStyle(0xff6b4a, 0.1);
+    glow.fillCircle(0, 0, 16);
 
-    this.container = scene.add.container(x, y, [bg, text]);
-    this.container.setDepth(3); // Под башнями и мобами (чтобы лежала на земле)
+    const pulseRing = scene.add.graphics();
+    pulseRing.lineStyle(2.2, 0xff3b30, 0.8);
+    pulseRing.strokeCircle(0, 0, 17.5);
+    pulseRing.lineStyle(1, 0xffb347, 0.65);
+    pulseRing.strokeCircle(0, 0, 20);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      pulseRing.fillStyle(0xffb347, 0.85);
+      pulseRing.fillCircle(Math.cos(a) * 20, Math.sin(a) * 20, 1.3);
+    }
 
-    // Крутая анимация появления (мина "выпрыгивает" из земли)
+    // Шипы-рога вокруг корпуса; этот слой медленно вращается.
+    const spikes = scene.add.graphics();
+    const spikeCount = 10;
+    for (let i = 0; i < spikeCount; i++) {
+      const a = (i / spikeCount) * Math.PI * 2;
+      const cx = Math.cos(a);
+      const sy = Math.sin(a);
+      const px = -sy;
+      const py = cx;
+      const baseR = 9.2;
+      const tipR = 16.6;
+      const baseHalf = 2.9;
+      const tipX = cx * tipR;
+      const tipY = sy * tipR;
+      const b1x = cx * baseR + px * baseHalf;
+      const b1y = sy * baseR + py * baseHalf;
+      const b2x = cx * baseR - px * baseHalf;
+      const b2y = sy * baseR - py * baseHalf;
+
+      spikes.fillStyle(0x252938, 1);
+      spikes.fillTriangle(tipX, tipY, b1x, b1y, b2x, b2y);
+      spikes.lineStyle(1.6, 0x0a0c12, 1);
+      spikes.strokeTriangle(tipX, tipY, b1x, b1y, b2x, b2y);
+      // Блик на шипе.
+      spikes.fillStyle(0x6d7898, 0.55);
+      spikes.fillTriangle(
+        cx * 11.2,
+        sy * 11.2,
+        cx * 9.6 + px * 1.1,
+        sy * 9.6 + py * 1.1,
+        cx * 9.6 - px * 0.4,
+        sy * 9.6 - py * 0.4,
+      );
+    }
+
+    const body = scene.add.graphics();
+    body.fillStyle(0x0a0c12, 1);
+    body.fillCircle(0, 0, 12.1);
+    body.fillStyle(0x2b3042, 1);
+    body.fillCircle(0, 0, 10.5);
+    body.fillStyle(0x3d455f, 1);
+    body.fillCircle(0, 0, 8.2);
+    // Верхний левый блик корпуса.
+    body.fillStyle(0x6f7c9f, 0.7);
+    body.fillEllipse(-3.4, -3.8, 6.8, 4.2);
+    body.fillStyle(0xc3cfe8, 0.75);
+    body.fillCircle(-4.4, -4.6, 1.15);
+    // Заклёпки.
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.35;
+      const bx = Math.cos(a) * 7.3;
+      const by = Math.sin(a) * 7.3;
+      body.fillStyle(0x0a0c12, 1);
+      body.fillCircle(bx, by, 1.55);
+      body.fillStyle(0x8d9ab8, 0.9);
+      body.fillCircle(bx - 0.35, by - 0.35, 0.85);
+    }
+    // Гнездо сигнального фонаря.
+    body.fillStyle(0x0a0c12, 1);
+    body.fillCircle(0, 0, 5.4);
+    body.lineStyle(1, 0x6c7896, 0.9);
+    body.strokeCircle(0, 0, 4.8);
+
+    const lamp = scene.add.graphics();
+    lamp.fillStyle(0xff3b30, 0.28);
+    lamp.fillCircle(0, 0, 6.3);
+    lamp.fillStyle(0xff3b30, 1);
+    lamp.fillCircle(0, 0, 3.3);
+    lamp.fillStyle(0xff8a7a, 0.95);
+    lamp.fillCircle(-1, -1, 1.45);
+    lamp.fillStyle(0xffe1d6, 1);
+    lamp.fillCircle(-1.2, -1.2, 0.65);
+
+    this.container = scene.add.container(x, y, [
+      shadow,
+      glow,
+      pulseRing,
+      spikes,
+      body,
+      lamp,
+    ]);
+    this.container.setDepth(3); // лежит на земле под башнями и мобами
+
+    // Мина «выпрыгивает» из земли при появлении.
     this.container.setScale(0);
-
-    // СОХРАНЯЕМ ссылку на твин в переменную
     this.spawnTween = scene.tweens.add({
       targets: this.container,
       scale: 1,
       duration: 300,
       ease: "Back.out",
     });
+
+    // Пульсация кольца и свечения.
+    this.extraTweens.push(
+      scene.tweens.add({
+        targets: pulseRing,
+        scale: { from: 0.86, to: 1.2 },
+        alpha: { from: 0.95, to: 0.25 },
+        duration: 850,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      }),
+    );
+    this.extraTweens.push(
+      scene.tweens.add({
+        targets: glow,
+        alpha: { from: 1, to: 0.35 },
+        duration: 620,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      }),
+    );
+    // Медленное вращение шипов.
+    this.extraTweens.push(
+      scene.tweens.add({
+        targets: spikes,
+        angle: 360,
+        duration: 6500,
+        repeat: -1,
+      }),
+    );
+    // Мигание красного фонаря.
+    this.extraTweens.push(
+      scene.tweens.add({
+        targets: lamp,
+        alpha: { from: 1, to: 0.3 },
+        duration: 340,
+        yoyo: true,
+        repeat: -1,
+        ease: "Sine.easeInOut",
+      }),
+    );
   }
 
   public update(enemies: Enemy[]) {
@@ -108,10 +244,14 @@ export class Mine {
   public destroy() {
     this.isDead = true;
 
-    // Если анимация появления еще идет - жестко её останавливаем!
+    // Останавливаем все твины до уничтожения контейнера.
     if (this.spawnTween) {
       this.spawnTween.stop();
     }
+    for (const tw of this.extraTweens) {
+      tw.stop();
+    }
+    this.extraTweens = [];
 
     this.container.destroy();
   }
