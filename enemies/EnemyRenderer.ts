@@ -13,11 +13,23 @@ export class EnemyRenderer {
 
   private particleTime = 0;
   private currentTint: number | null = null;
+  private auraDrawn = false;
+  private particlesDrawn = false;
+  private stunDrawn = false;
+  private stunVisible = false;
+  private lastFlipX: boolean | null = null;
+  // Переиспользуемые точки звёзд оглушения (без аллокаций каждый кадр).
+  private readonly starPts: Phaser.Math.Vector2[] = [];
+  private readonly starShadowPts: Phaser.Math.Vector2[] = [];
 
   private baseKey: string;
   private currentDirection: "front" | "side" | "back" | null = null;
 
   constructor(scene: Phaser.Scene, stats: EnemyStats, cellSize: number) {
+    for (let i = 0; i < 10; i++) {
+      this.starPts.push(new Phaser.Math.Vector2());
+      this.starShadowPts.push(new Phaser.Math.Vector2());
+    }
     this.baseKey = `mob_${stats.studioMobId}`;
     const sideKey = `${this.baseKey}_side`;
     const sideFrame = `${sideKey}_0`;
@@ -104,7 +116,11 @@ if (!scene.textures.exists(sideKey)) {
     }
 
     // Только боковой ракурс флипается. Фронт и спина симметричны.
-    this.sprite.setFlipX(direction === "side" ? flipX : false);
+    const flip = direction === "side" ? flipX : false;
+    if (flip !== this.lastFlipX) {
+      this.lastFlipX = flip;
+      this.sprite.setFlipX(flip);
+    }
   }
     public updateStatusEffects(
     delta: number,
@@ -116,21 +132,29 @@ if (!scene.textures.exists(sideKey)) {
 
     // ---------- 1. Tint спрайта ----------
     if (tinted) {
-      const colors: number[] = [];
-      if (status.slow) colors.push(0x88bbff);
-      if (status.poison) colors.push(0x88ff88);
-      if (status.burn) colors.push(0xffaa66);
-
       let r = 0;
       let g = 0;
       let b = 0;
-      for (const c of colors) {
-        r += (c >> 16) & 0xff;
-        g += (c >> 8) & 0xff;
-        b += c & 0xff;
+      let n = 0;
+      if (status.slow) {
+        r += 0x88;
+        g += 0xbb;
+        b += 0xff;
+        n++;
       }
-      const n = colors.length;
-      const tint = ((Math.floor(r / n) << 16) | (Math.floor(g / n) << 8) | Math.floor(b / n)) >>> 0;
+      if (status.poison) {
+        r += 0x88;
+        g += 0xff;
+        b += 0x88;
+        n++;
+      }
+      if (status.burn) {
+        r += 0xff;
+        g += 0xaa;
+        b += 0x66;
+        n++;
+      }
+      const tint = (((r / n) | 0) << 16) | (((g / n) | 0) << 8) | ((b / n) | 0);
 
       if (tint !== this.currentTint) {
         this.sprite.setTint(tint);
@@ -142,12 +166,25 @@ if (!scene.textures.exists(sideKey)) {
     }
 
     // ---------- 2. Аура + частицы статусов ----------
-    this.statusAura.clear();
-    this.statusParticles.clear();
-    this.stunIcon.clear();
+    // Чистим только те Graphics, в которых что-то было нарисовано в прошлом кадре.
+    if (this.auraDrawn) {
+      this.statusAura.clear();
+      this.auraDrawn = false;
+    }
+    if (this.particlesDrawn) {
+      this.statusParticles.clear();
+      this.particlesDrawn = false;
+    }
+    if (this.stunDrawn) {
+      this.stunIcon.clear();
+      this.stunDrawn = false;
+    }
 
     if (!any) {
-      this.stunIcon.setVisible(false);
+      if (this.stunVisible) {
+        this.stunIcon.setVisible(false);
+        this.stunVisible = false;
+      }
       return;
     }
 
@@ -201,6 +238,11 @@ if (!scene.textures.exists(sideKey)) {
 
     // Частицы
     const PARTICLE_COUNT = 3;
+    if (status.slow || status.poison || status.burn) this.auraDrawn = true;
+    if (status.stun) {
+      this.auraDrawn = true;
+      this.stunDrawn = true;
+    }
 
     // Яд — зелёные пузырьки, поднимаются
     if (status.poison) {
@@ -266,9 +308,14 @@ if (!scene.textures.exists(sideKey)) {
       }
     }
 
+    if (status.poison || status.burn || status.slow) this.particlesDrawn = true;
+
     // ---------- 3. Оглушение: кружащиеся золотые звёзды над головой ----------
     if (status.stun) {
-      this.stunIcon.setVisible(true);
+      if (!this.stunVisible) {
+        this.stunIcon.setVisible(true);
+        this.stunVisible = true;
+      }
       const glow = 0.55 + Math.sin(t * 6) * 0.25;
       // Орбита и дуги.
       this.stunIcon.lineStyle(1.4, 0xffd34d, 0.45 + glow * 0.25);
@@ -291,14 +338,20 @@ if (!scene.textures.exists(sideKey)) {
         const outer = 5 * depth;
         const inner = 2.2 * depth;
         const rot = t * 4 + i * 1.4;
-        const pts: Phaser.Math.Vector2[] = [];
+        const pts = this.starPts;
+        const shadowPts = this.starShadowPts;
         for (let k = 0; k < 10; k++) {
           const rr = k % 2 === 0 ? outer : inner;
           const ang = rot + (k * Math.PI) / 5 - Math.PI / 2;
-          pts.push(new Phaser.Math.Vector2(sx + Math.cos(ang) * rr, sy + Math.sin(ang) * rr));
+          const px = sx + Math.cos(ang) * rr;
+          const py = sy + Math.sin(ang) * rr;
+          pts[k].x = px;
+          pts[k].y = py;
+          shadowPts[k].x = px + 0.8;
+          shadowPts[k].y = py + 1;
         }
         this.stunIcon.fillStyle(0x4a2c00, 0.55);
-        this.stunIcon.fillPoints(pts.map((p) => new Phaser.Math.Vector2(p.x + 0.8, p.y + 1)), true);
+        this.stunIcon.fillPoints(shadowPts, true);
         this.stunIcon.fillStyle(0xfff29a, 0.95);
         this.stunIcon.fillPoints(pts, true);
         this.stunIcon.lineStyle(1, 0xffffff, 0.75);
@@ -307,8 +360,9 @@ if (!scene.textures.exists(sideKey)) {
       // Центральная вспышка, пульсирующая при оглушении.
       this.stunIcon.fillStyle(0xffe27a, 0.85);
       this.stunIcon.fillCircle(0, 0, 2 + Math.sin(t * 10) * 0.6);
-    } else {
+    } else if (this.stunVisible) {
       this.stunIcon.setVisible(false);
+      this.stunVisible = false;
     }
   }
 }

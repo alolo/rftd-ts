@@ -14,12 +14,20 @@ export class Enemy {
   public hp: number;
   public maxHp: number;
   private baseSpeed: number;
-  private slowTimer: Phaser.Time.TimerEvent | null = null;
+  // Статусы тикают числовыми таймерами в update() — без создания TimerEvent на каждое попадание.
+  private slowRemaining: number = 0;
   public activeSlowPct: number = 0;
-  private poisonTimer: Phaser.Time.TimerEvent | null = null;
-  private burnTimer: Phaser.Time.TimerEvent | null = null;
+  private poisonRemaining: number = 0;
+  private poisonAccum: number = 0;
+  private poisonDps: number = 0;
+  private burnRemaining: number = 0;
   public isStunned: boolean = false;
-  private stunTimer: Phaser.Time.TimerEvent | null = null;
+  private stunRemaining: number = 0;
+  // Отложенное обновление полоски HP (не чаще раза в ~80 мс).
+  private hpDisplayDirty: boolean = false;
+  private hpDisplayTimer: number = 0;
+  private hpBarLastKey: string = "";
+  private hpTextLast: string = "";
 
   public isImmuneToSlow: boolean;
   public isBoss: boolean;
@@ -116,11 +124,11 @@ export class Enemy {
   }
 
   public isPoisoned(): boolean {
-    return this.poisonTimer !== null;
+    return this.poisonRemaining > 0;
   }
 
   public isBurning(): boolean {
-    return this.burnTimer !== null;
+    return this.burnRemaining > 0;
   }
 
   public getBaseSpeed(): number {
@@ -198,7 +206,7 @@ export class Enemy {
       this.renderer.stunIcon,
       this.renderer.statusParticles,
     ]);
-    this.container.setDepth(18);
+    this.container.setDepth(18 + startY * 0.001);
     this.container.setSize(cellSize, cellSize);
     this.container.setInteractive({ useHandCursor: true });
     this.container.on(
@@ -212,7 +220,6 @@ export class Enemy {
         event.stopPropagation();
         const inp = (this.scene as any).input;
         if (inp?.pointer1?.isDown && inp?.pointer2?.isDown) return;
-        (this.scene as any).showEnemyInfo(this);
         (this.scene as any).showEnemyInfo(this);
       },
     );
@@ -233,19 +240,15 @@ export class Enemy {
       this.hp = 0;
       this.destroy();
     } else {
-      this.updateHpDisplay(this.cellSize);
+      this.hpDisplayDirty = true;
     }
   }
 
   public updateHpDisplay(cellSize: number) {
-    this.renderer.hpBar.clear();
     const width = cellSize * this.renderer.scale * 0.8;
     const height = Math.max(4, Math.round(3 * this.renderer.scale));
     const x = -width / 2;
     const y = this.renderer.topY - 6;
-
-    this.renderer.hpBar.fillStyle(0x555555, 0.8);
-    this.renderer.hpBar.fillRect(x, y, width, height);
 
     const hpPct = Math.max(0, this.hp / this.maxHp);
 
@@ -253,13 +256,74 @@ export class Enemy {
     if (hpPct <= 0.5 && hpPct > 0.25) barColor = 0xffff00;
     else if (hpPct <= 0.25) barColor = 0xff0000;
 
-    this.renderer.hpBar.fillStyle(barColor, 1);
-    this.renderer.hpBar.fillRect(x, y, width * hpPct, height);
-    this.renderer.hpText.setText(`${Math.ceil(this.hp)}/${this.maxHp}`);
+    // Перерисовываем полоску только если изменилась ширина в целых пикселях или цвет.
+    const fillW = Math.round(width * hpPct);
+    const barKey = `${fillW}_${barColor}`;
+    if (barKey !== this.hpBarLastKey) {
+      this.hpBarLastKey = barKey;
+      this.renderer.hpBar.clear();
+      this.renderer.hpBar.fillStyle(0x555555, 0.8);
+      this.renderer.hpBar.fillRect(x, y, width, height);
+      this.renderer.hpBar.fillStyle(barColor, 1);
+      this.renderer.hpBar.fillRect(x, y, fillW, height);
+    }
+
+    const text = `${Math.ceil(this.hp)}/${this.maxHp}`;
+    if (text !== this.hpTextLast) {
+      this.hpTextLast = text;
+      this.renderer.hpText.setText(text);
+    }
+  }
+
+  private updateStatusTimers(delta: number) {
+    if (this.slowRemaining > 0) {
+      this.slowRemaining -= delta;
+      if (this.slowRemaining <= 0) {
+        this.slowRemaining = 0;
+        this.activeSlowPct = 0;
+      }
+    }
+    if (this.poisonRemaining > 0) {
+      this.poisonRemaining -= delta;
+      this.poisonAccum += delta;
+      while (this.poisonAccum >= 1000 && !this.isDead) {
+        this.poisonAccum -= 1000;
+        this.takeDamage(this.poisonDps);
+      }
+      if (this.poisonRemaining <= 0) {
+        this.poisonRemaining = 0;
+        this.poisonAccum = 0;
+      }
+    }
+    if (this.burnRemaining > 0) {
+      this.burnRemaining -= delta;
+      if (this.burnRemaining < 0) this.burnRemaining = 0;
+    }
+    if (this.stunRemaining > 0) {
+      this.stunRemaining -= delta;
+      if (this.stunRemaining <= 0) {
+        this.stunRemaining = 0;
+        this.isStunned = false;
+      }
+    }
   }
 
   public update(delta: number, cellSize: number) {
-    if (this.isDead || this.pathIndex >= this.path.length) return;
+    if (this.isDead) return;
+
+    this.updateStatusTimers(delta);
+    if (this.isDead) return;
+
+    if (this.hpDisplayDirty) {
+      this.hpDisplayTimer -= delta;
+      if (this.hpDisplayTimer <= 0) {
+        this.hpDisplayDirty = false;
+        this.hpDisplayTimer = 80;
+        this.updateHpDisplay(cellSize);
+      }
+    }
+
+    if (this.pathIndex >= this.path.length) return;
 
     // Визуальные эффекты статусов — рисуем ДО проверки isStunned,
     // чтобы пузырьки/огоньки продолжали лететь даже в стане.
@@ -271,8 +335,6 @@ export class Enemy {
     });
 
     if (this.isStunned) return;
-
-    this.container.setDepth(18 + this.container.y * 0.001);
 
     const targetCol = this.path[this.pathIndex].col;
     const targetRow = this.path[this.pathIndex].row;
@@ -305,6 +367,8 @@ export class Enemy {
     if (distance <= step) {
       this.container.setPosition(targetX, targetY);
       this.pathIndex++;
+      // Глубина пересчитывается только при смене клетки пути, а не каждый кадр.
+      this.container.setDepth(18 + targetY * 0.001);
 
       if (this.pathIndex >= this.path.length) {
         this.onReachEnd(this);
@@ -321,10 +385,10 @@ export class Enemy {
     if (this.isDead) return; // защита от повторного вызова
     this.isDead = true;
 
-    if (this.slowTimer) this.slowTimer.remove(false);
-    if (this.poisonTimer) this.poisonTimer.remove(false);
-    if (this.burnTimer) this.burnTimer.remove(false);
-    if (this.stunTimer) this.stunTimer.remove(false);
+    this.slowRemaining = 0;
+    this.poisonRemaining = 0;
+    this.burnRemaining = 0;
+    this.stunRemaining = 0;
 
     // ИСПРАВЛЕНО: container владеет всеми объектами рендерера,
     // поэтому одного container.destroy() достаточно.
@@ -345,20 +409,7 @@ export class Enemy {
     }
 
     this.activeSlowPct = slowPct;
-
-    if (this.slowTimer) {
-      this.slowTimer.remove(false);
-    }
-
-    this.slowTimer = this.scene.time.addEvent({
-      delay: durationMs,
-      callback: () => {
-        if (!this.isDead) {
-          this.activeSlowPct = 0;
-          this.slowTimer = null;
-        }
-      },
-    });
+    this.slowRemaining = durationMs;
   }
 
   public applyPoison(damagePerSec: number, durationSec: number) {
@@ -368,19 +419,9 @@ export class Enemy {
     // (раньше repeat: -1 давал бесконечный яд)
     if (durationSec <= 0) return;
 
-    if (this.poisonTimer) {
-      this.poisonTimer.remove(false);
-    }
-
-    this.poisonTimer = this.scene.time.addEvent({
-      delay: 1000,
-      repeat: durationSec - 1,
-      callback: () => {
-        if (!this.isDead) {
-          this.takeDamage(damagePerSec);
-        }
-      },
-    });
+    this.poisonDps = damagePerSec;
+    this.poisonRemaining = durationSec * 1000;
+    this.poisonAccum = 0;
   }
 
   public applyBurn(durationMs: number) {
@@ -388,37 +429,13 @@ export class Enemy {
 
     // Как и с slow — повторный burn продлевает таймер,
     // а не создаёт второй параллельный.
-    if (this.burnTimer) {
-      this.burnTimer.remove(false);
-    }
-
-    this.burnTimer = this.scene.time.addEvent({
-      delay: durationMs,
-      callback: () => {
-        if (!this.isDead) {
-          this.burnTimer = null;
-        }
-      },
-    });
+    this.burnRemaining = durationMs;
   }
 
   public applyStun(durationMs: number) {
     if (this.isDead) return;
 
     this.isStunned = true;
-
-    if (this.stunTimer) {
-      this.stunTimer.remove(false);
-    }
-
-    this.stunTimer = this.scene.time.addEvent({
-      delay: durationMs,
-      callback: () => {
-        if (!this.isDead) {
-        this.isStunned = false;
-        this.stunTimer = null;
-        }
-      },
-    });
+    this.stunRemaining = durationMs;
   }
 }

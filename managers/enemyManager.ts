@@ -28,6 +28,7 @@ export class EnemyManager {
     color: number;
     zoneType: "fire" | "poison" | "slow" | "other";
     particleTime: number;
+    overlayTimer: number;
   }[] = [];
 
   constructor(scene: MainScene) {
@@ -109,6 +110,7 @@ export class EnemyManager {
       color,
       zoneType,
       particleTime: 0,
+      overlayTimer: 0,
     });
   }
 
@@ -233,15 +235,18 @@ export class EnemyManager {
 
     for (const tower of this.scene.builder.activeTowers) {
       if (tower.auraEnemySlowRadius > 0) {
+        const R = tower.auraEnemySlowRadius;
+        const rSq = R * R;
+        const tx = tower.centerX;
+        const ty = tower.centerY;
         for (const enemy of this.enemies) {
           if (enemy.isDead || enemy.isImmuneToSlow) continue;
-          const dx = enemy.x - tower.centerX;
-          const dy = enemy.y - tower.centerY;
-          if (Math.sqrt(dx * dx + dy * dy) <= tower.auraEnemySlowRadius) {
-            enemy.auraSlowPct = Math.max(
-              enemy.auraSlowPct,
-              tower.auraEnemySlowPct,
-            );
+          const dx = enemy.x - tx;
+          const dy = enemy.y - ty;
+          if (dx * dx + dy * dy <= rSq) {
+            if (tower.auraEnemySlowPct > enemy.auraSlowPct) {
+              enemy.auraSlowPct = tower.auraEnemySlowPct;
+            }
           }
         }
       }
@@ -259,20 +264,26 @@ export class EnemyManager {
         continue;
       }
 
-      // Анимация частиц на поверхности зоны
+      // Анимация частиц на поверхности зоны: перерисовываем оверлей ~20 раз/сек,
+      // а не каждый кадр (на крупных зонах это десятки фигур за кадр).
       zone.particleTime += delta;
-      zone.overlay.clear();
-      if (zone.zoneType === "fire") this.drawFireOverlay(zone);
-      else if (zone.zoneType === "poison") this.drawPoisonOverlay(zone);
-      else if (zone.zoneType === "slow") this.drawSlowOverlay(zone);
+      zone.overlayTimer += delta;
+      if (zone.overlayTimer >= 45) {
+        zone.overlayTimer -= 45;
+        zone.overlay.clear();
+        if (zone.zoneType === "fire") this.drawFireOverlay(zone);
+        else if (zone.zoneType === "poison") this.drawPoisonOverlay(zone);
+        else if (zone.zoneType === "slow") this.drawSlowOverlay(zone);
+      }
 
+      const zoneRadiusSq = zone.radius * zone.radius;
       for (const enemy of this.enemies) {
         if (enemy.isDead) continue;
         const dx = enemy.x - zone.x;
         const dy = enemy.y - zone.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
+        const distSq = dx * dx + dy * dy;
 
-        if (dist <= zone.radius) {
+        if (distSq <= zoneRadiusSq) {
           if (zone.dmgPerSec > 0)
             enemy.takeDamage(zone.dmgPerSec * (delta / 1000), zone.damageType);
 
@@ -286,11 +297,11 @@ export class EnemyManager {
             let currentSlow = zone.slowPct;
 
             if (zone.isBlackHole) {
-              const intensity = 1 - dist / zone.radius;
+              const intensity = 1 - Math.sqrt(distSq) / zone.radius;
               currentSlow = zone.slowPct * Math.max(0.1, intensity);
             }
 
-            enemy.auraSlowPct = Math.max(enemy.auraSlowPct, currentSlow);
+            if (currentSlow > enemy.auraSlowPct) enemy.auraSlowPct = currentSlow;
           }
         }
       }

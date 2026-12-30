@@ -699,6 +699,16 @@ export const TOWER_DICTIONARY: Record<
   },
 };
 
+function sortByHpAsc(a: Enemy, b: Enemy) {
+  return a.hp - b.hp;
+}
+function sortByHpDesc(a: Enemy, b: Enemy) {
+  return b.hp - a.hp;
+}
+function sortByPathDesc(a: Enemy, b: Enemy) {
+  return b.pathIndex - a.pathIndex;
+}
+
 export class Tower {
   public level: number;
   public variant: number;
@@ -787,7 +797,10 @@ export class Tower {
   private towerImage!: Phaser.GameObjects.Image;
   private auraGraphic!: Phaser.GameObjects.Graphics;
   private baseScale: number = 0.5;
-  private attackTween: Phaser.Tweens.Tween | null = null;
+  private attackPopStart: number = -1;
+  private attackPopDuration: number = 0;
+  // Переиспользуемый буфер целей, чтобы не создавать массивы каждый выстрел.
+  private targetBuffer: Enemy[] = [];
 
   private range: number;
   public baseFireRate: number;
@@ -917,6 +930,24 @@ this.towerImage = scene.add.image(
   }
 
   public update(time: number, enemies: Enemy[]) {
+    // Ручная анимация "вздутия" башни после выстрела (вместо tween-объекта на каждый выстрел).
+    if (this.attackPopStart >= 0) {
+      const elapsed = time - this.attackPopStart;
+      const total = this.attackPopDuration * 2;
+      if (elapsed >= total) {
+        this.attackPopStart = -1;
+        this.towerImage.setScale(this.baseScale);
+      } else {
+        const p =
+          elapsed < this.attackPopDuration
+            ? elapsed / this.attackPopDuration
+            : 1 - (elapsed - this.attackPopDuration) / this.attackPopDuration;
+        const eased = 1 - (1 - p) * (1 - p);
+        const s = this.baseScale * (1 + 0.05 * eased);
+        this.towerImage.setScale(s);
+      }
+    }
+
     const actualFireRate = this.getFireRate();
 
     if (time < this.lastFiredTime + actualFireRate) return;
@@ -924,62 +955,50 @@ this.towerImage = scene.add.image(
     const targets = this.findTargets(enemies);
 
     if (targets.length > 0) {
-    targets.forEach((target, index) => this.shoot(target, enemies, index, targets.length));
+      this.attackPopStart = time;
+      this.attackPopDuration = Math.max(1, Math.min(actualFireRate * 0.35, 80));
+      for (let i = 0; i < targets.length; i++) {
+        this.shoot(targets[i], enemies, i, targets.length);
+      }
       this.lastFiredTime = time;
     }
   }
 
   private findTargets(enemies: Enemy[]): Enemy[] {
-    let validTargets = enemies.filter((enemy) => {
-      if (enemy.isDead) return false;
+    const range = this.getRange();
+    const rangeSq = range * range;
+    const cx = this.centerX;
+    const cy = this.centerY;
+    const validTargets = this.targetBuffer;
+    validTargets.length = 0;
 
-      const dx = enemy.x - this.centerX;
-      const dy = enemy.y - this.centerY;
-      const distance = Math.sqrt(dx * dx + dy * dy);
+    for (let i = 0; i < enemies.length; i++) {
+      const enemy = enemies[i];
+      if (enemy.isDead) continue;
 
-      return distance <= this.getRange();
-    });
+      const dx = enemy.x - cx;
+      const dy = enemy.y - cy;
+      if (dx * dx + dy * dy <= rangeSq) {
+        validTargets.push(enemy);
+      }
+    }
 
-    if (validTargets.length === 0) return [];
+    if (validTargets.length === 0) return validTargets;
 
-    validTargets.sort((a, b) => {
-      if (this.targetMode === 1) return a.hp - b.hp;
-      if (this.targetMode === 2) return b.hp - a.hp;
-      return b.pathIndex - a.pathIndex;
-    });
+    if (this.targetMode === 1) validTargets.sort(sortByHpAsc);
+    else if (this.targetMode === 2) validTargets.sort(sortByHpDesc);
+    else validTargets.sort(sortByPathDesc);
 
-    return validTargets.slice(0, this.targetCount);
+    if (validTargets.length > this.targetCount) {
+      validTargets.length = this.targetCount;
+    }
+
+    return validTargets;
   }
 
   private shoot(target: Enemy, enemies: Enemy[], shotIndex = 0, shotTotal = 1) {
     const actualDmg = this.getDamage();
     let damage = Phaser.Math.Between(actualDmg.min, actualDmg.max);
-
-    // --- АНИМАЦИЯ ВЫСТРЕЛА ---
-    // Длительность "вздутия" - 35% от скорости атаки, но не дольше 80 мс
-    const animDuration = Math.min(this.getFireRate() * 0.35, 80);
-
-    // Если старая анимация еще играет (например, у пулемета), останавливаем её
-    if (this.attackTween && this.attackTween.isPlaying()) {
-      this.attackTween.stop();
-      this.towerImage.setScale(this.baseScale); // Сбрасываем размер на дефолтный
-    }
-
-    // Запускаем новую анимацию
-    this.attackTween = this.scene.tweens.add({
-      targets: this.towerImage,
-      scaleX: this.baseScale * 1.05, // Увеличиваем ширину на 15%
-      scaleY: this.baseScale * 1.05, // Увеличиваем высоту на 15%
-      duration: animDuration,
-      yoyo: true, // Автоматически возвращает масштаб обратно (сдувается)
-      ease: "Quad.easeOut", // Делает увеличение резким, а возврат плавным
-      onComplete: () => {
-        // Защита от багов: точно возвращаем к базе по окончании
-        if (this.towerImage && this.towerImage.active) {
-          this.towerImage.setScale(this.baseScale);
-        }
-      },
-    });
 
     const buffMult = this.minDamage > 0 ? actualDmg.min / this.minDamage : 1;
 
@@ -1693,7 +1712,7 @@ this.towerImage = scene.add.image(
   }
 
   public destroy() {
-    if (this.attackTween) this.attackTween.stop();
+    this.attackPopStart = -1;
     this.container.destroy();
     if (this.owlBuffTimer) this.owlBuffTimer.destroy();
     if (this.buffVisual) this.buffVisual.destroy();

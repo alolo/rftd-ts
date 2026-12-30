@@ -737,7 +737,10 @@ export class MainScene extends Phaser.Scene {
     this.mapBuildings?.update();
     if (this.isPaused || this.isGameOver) return;
 
-    const scaledDelta = delta * this.gameSpeed;
+    // Ограничиваем дельту: после лага/возврата из фона огромный шаг давал рывок
+    // и лавину обработки (яды, зоны, снаряды).
+    const clampedDelta = delta > 100 ? 100 : delta;
+    const scaledDelta = clampedDelta * this.gameSpeed;
     this.gameTime += scaledDelta;
 
     this.enemyManager.update(this.gameTime, scaledDelta);
@@ -838,6 +841,9 @@ const config: Phaser.Types.Core.GameConfig = {
   antialias: true,
   antialiasGL: true,
   disableContextMenu: true,
+  render: {
+    powerPreference: "high-performance",
+  },
   scale: {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
