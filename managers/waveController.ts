@@ -49,7 +49,7 @@ export class WaveController {
     );
 
     const skipLabel = this.scene.add
-      .text(0, 0, "[пробел] начать волну", {
+      .text(0, 0, "начать волну", {
         fontSize: "16px",
         color: "#3d2817",
         fontStyle: "bold",
