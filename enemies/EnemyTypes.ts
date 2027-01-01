@@ -1,4 +1,10 @@
-export type EnemyType = "normal" | "runner" | "tank" | "immune" | "boss";
+export type EnemyType =
+  | "normal"
+  | "runner"
+  | "tank"
+  | "immune"
+  | "boss"
+  | "miniboss";
 
 export interface EnemyStats {
   name: string;

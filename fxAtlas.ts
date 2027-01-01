@@ -527,6 +527,24 @@ export function initFxAtlas(
     c.fillRect(x, y, w, h);
   });
 
+  // 1б. Общая тень моба на земле (динамически сжимается при прыжках/парении)
+  packer.alloc("mob_shadow", 56, 20, (c, x, y) => {
+    const cx = x + 28;
+    const cy = y + 10;
+    c.save();
+    c.translate(cx, cy);
+    c.scale(1, 10 / 26);
+    const g = c.createRadialGradient(0, 0, 2, 0, 0, 26);
+    g.addColorStop(0, "rgba(8, 6, 4, 0.56)");
+    g.addColorStop(0.55, "rgba(8, 6, 4, 0.32)");
+    g.addColorStop(1, "rgba(8, 6, 4, 0)");
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(0, 0, 26, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  });
+
   // 2. Мягкий/чёткий круг, кольцо, искра, снежинка, пузырь, пламя, звезда
   packer.alloc("fx_circle", 64, 64, (c, x, y) => {
     c.fillStyle = "#ffffff";
@@ -1321,6 +1339,483 @@ export function initFxAtlas(
     c.fill();
   });
 
+  // 16. Семя (награда за убийство мини-боссов)
+  packer.alloc("fx_seed", 24, 24, (c, x, y) => {
+    const cx = x + 12;
+    const cy = y + 12;
+
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(-0.35);
+
+    c.fillStyle = "#163d12";
+    c.beginPath();
+    c.ellipse(0, 0, 7.2, 10.2, 0, 0, Math.PI * 2);
+    c.fill();
+
+    const grad = c.createRadialGradient(-2, -3, 1, 0, 0, 9.5);
+    grad.addColorStop(0, "#d9ffb3");
+    grad.addColorStop(0.45, "#59d941");
+    grad.addColorStop(1, "#1e8222");
+    c.fillStyle = grad;
+    c.beginPath();
+    c.ellipse(0, 0, 5.6, 8.6, 0, 0, Math.PI * 2);
+    c.fill();
+
+    c.strokeStyle = "#b8ff7d";
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.moveTo(0, -6);
+    c.lineTo(0, 6);
+    c.stroke();
+
+    c.fillStyle = "rgba(255,255,255,0.85)";
+    c.beginPath();
+    c.ellipse(-2, -3.5, 1.4, 2.2, 0, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  });
+
+  // 17. Портретные иконки мини-боссов для 5-го ряда Магазина улучшений (в стиле icon)
+  const drawIconMedalBase = (
+    c: CanvasRenderingContext2D,
+    ox: number,
+    oy: number,
+    glowRgb: string,
+    rimColor: string,
+  ) => {
+    const cx = ox + 48;
+    const cy = oy + 48;
+    const bgGrad = c.createRadialGradient(cx, cy - 6, 4, cx, cy, 42);
+    bgGrad.addColorStop(0, glowRgb);
+    bgGrad.addColorStop(0.72, "rgba(24, 15, 8, 0.92)");
+    bgGrad.addColorStop(1, "rgba(18, 10, 4, 0.98)");
+    c.fillStyle = bgGrad;
+    c.beginPath();
+    c.arc(cx, cy, 42, 0, Math.PI * 2);
+    c.fill();
+
+    c.strokeStyle = "#2b180a";
+    c.lineWidth = 5;
+    c.beginPath();
+    c.arc(cx, cy, 41, 0, Math.PI * 2);
+    c.stroke();
+
+    c.strokeStyle = rimColor;
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.arc(cx, cy, 39.5, 0, Math.PI * 2);
+    c.stroke();
+  };
+
+  // mb_icon_1: Пингвин
+  packer.alloc("mb_icon_1", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(56, 189, 248, 0.55)", "#7dd3fc");
+    const cx = x + 48;
+    const cy = y + 52;
+    c.save();
+    // Тень
+    c.fillStyle = "rgba(0,0,0,0.45)";
+    c.beginPath();
+    c.ellipse(cx + 2, cy + 12, 26, 24, 0, 0, Math.PI * 2);
+    c.fill();
+    // Плечи/голова пингвина
+    c.fillStyle = "#0f172a";
+    c.beginPath();
+    c.arc(cx, cy + 12, 25, Math.PI, 0);
+    c.arc(cx, cy - 6, 22, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#1e293b";
+    c.beginPath();
+    c.arc(cx, cy - 6, 19.5, 0, Math.PI * 2);
+    c.fill();
+    // Белые щёчки и грудь
+    c.fillStyle = "#f8fafc";
+    c.beginPath();
+    c.ellipse(cx - 8, cy - 4, 8.5, 10, -0.15, 0, Math.PI * 2);
+    c.ellipse(cx + 8, cy - 4, 8.5, 10, 0.15, 0, Math.PI * 2);
+    c.ellipse(cx, cy + 18, 15, 14, 0, 0, Math.PI * 2);
+    c.fill();
+    // Ледяной хохолок
+    c.fillStyle = "#38bdf8";
+    c.beginPath();
+    c.moveTo(cx - 9, cy - 22);
+    c.lineTo(cx - 3, cy - 34);
+    c.lineTo(cx + 1, cy - 26);
+    c.lineTo(cx + 6, cy - 35);
+    c.lineTo(cx + 10, cy - 22);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = "#e0f2fe";
+    c.lineWidth = 1.5;
+    c.stroke();
+    // Глаза
+    for (const sx of [-8, 8]) {
+      c.fillStyle = "#090a0f";
+      c.beginPath();
+      c.arc(cx + sx, cy - 7, 3.6, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      c.arc(cx + sx - 1.2, cy - 8.2, 1.4, 0, Math.PI * 2);
+      c.fill();
+    }
+    // Клюв
+    c.fillStyle = "#7c2d12";
+    c.beginPath();
+    c.moveTo(cx - 9, cy - 2);
+    c.lineTo(cx + 9, cy - 2);
+    c.lineTo(cx, cy + 10);
+    c.closePath();
+    c.fill();
+    c.fillStyle = "#fb923c";
+    c.beginPath();
+    c.moveTo(cx - 7.5, cy - 1);
+    c.lineTo(cx + 7.5, cy - 1);
+    c.lineTo(cx, cy + 8);
+    c.closePath();
+    c.fill();
+    c.fillStyle = "#fde047";
+    c.fillRect(cx - 3.5, cy, 7, 2);
+    c.restore();
+  });
+
+  // mb_icon_2: Пони
+  packer.alloc("mb_icon_2", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(245, 158, 11, 0.58)", "#fbbf24");
+    const cx = x + 48;
+    const cy = y + 50;
+    c.save();
+    // Уши
+    c.fillStyle = "#451a03";
+    c.beginPath();
+    c.moveTo(cx - 17, cy - 14);
+    c.lineTo(cx - 21, cy - 31);
+    c.lineTo(cx - 6, cy - 22);
+    c.moveTo(cx + 17, cy - 14);
+    c.lineTo(cx + 21, cy - 31);
+    c.lineTo(cx + 6, cy - 22);
+    c.fill();
+    c.fillStyle = "#b45309";
+    c.beginPath();
+    c.moveTo(cx - 15, cy - 15);
+    c.lineTo(cx - 18, cy - 28);
+    c.lineTo(cx - 8, cy - 21);
+    c.moveTo(cx + 15, cy - 15);
+    c.lineTo(cx + 18, cy - 28);
+    c.lineTo(cx + 8, cy - 21);
+    c.fill();
+    // Шея/плечи + попона
+    c.fillStyle = "#7f1d1d";
+    c.beginPath();
+    c.ellipse(cx, cy + 20, 24, 14, 0, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = "#fde047";
+    c.lineWidth = 2;
+    c.stroke();
+    // Голова
+    c.fillStyle = "#451a03";
+    c.beginPath();
+    c.ellipse(cx, cy - 2, 20, 22, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#d97706";
+    c.beginPath();
+    c.ellipse(cx, cy - 2, 17.5, 19.5, 0, 0, Math.PI * 2);
+    c.fill();
+    // Морда
+    c.fillStyle = "#fbbf24";
+    c.beginPath();
+    c.ellipse(cx, cy + 9, 13, 10, 0, 0, Math.PI * 2);
+    c.fill();
+    // Золотая чёлка-грива
+    c.fillStyle = "#f59e0b";
+    c.beginPath();
+    c.moveTo(cx - 12, cy - 18);
+    c.quadraticCurveTo(cx, cy - 32, cx + 13, cy - 16);
+    c.quadraticCurveTo(cx + 4, cy - 8, cx - 1, cy - 13);
+    c.quadraticCurveTo(cx - 7, cy - 9, cx - 12, cy - 18);
+    c.fill();
+    c.strokeStyle = "#fde047";
+    c.lineWidth = 1.6;
+    c.stroke();
+    // Глаза и уздечка
+    for (const sx of [-8.5, 8.5]) {
+      c.fillStyle = "#090a0f";
+      c.beginPath();
+      c.arc(cx + sx, cy - 4, 3.2, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      c.arc(cx + sx - 1, cy - 5, 1.2, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.fillStyle = "#78350f";
+    c.fillRect(cx - 5, cy + 9, 3, 2.5);
+    c.fillRect(cx + 2, cy + 9, 3, 2.5);
+    c.restore();
+  });
+
+  // mb_icon_3: Гигантская лягушка
+  packer.alloc("mb_icon_3", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(34, 197, 94, 0.56)", "#4ade80");
+    const cx = x + 48;
+    const cy = y + 54;
+    c.save();
+    // Глаза на макушке
+    for (const sx of [-15, 15]) {
+      c.fillStyle = "#052e16";
+      c.beginPath();
+      c.arc(cx + sx, cy - 20, 10.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#eab308";
+      c.beginPath();
+      c.arc(cx + sx, cy - 20, 8.2, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#090a0f";
+      c.fillRect(cx + sx - 2, cy - 23, 4, 6);
+      c.fillStyle = "#ffffff";
+      c.fillRect(cx + sx - 3, cy - 24, 2.2, 2.2);
+    }
+    // Широкая голова/тело
+    c.fillStyle = "#052e16";
+    c.beginPath();
+    c.ellipse(cx, cy - 1, 30, 21, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#16a34a";
+    c.beginPath();
+    c.ellipse(cx, cy - 1, 27.5, 18.5, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#22c55e";
+    c.beginPath();
+    c.ellipse(cx, cy - 7, 21, 10, 0, 0, Math.PI * 2);
+    c.fill();
+    // Раздутое светлое горло
+    c.fillStyle = "#fef08a";
+    c.beginPath();
+    c.ellipse(cx, cy + 11, 20, 10, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#fef9c3";
+    c.beginPath();
+    c.ellipse(cx - 2, cy + 9, 13, 5.5, 0, 0, Math.PI * 2);
+    c.fill();
+    // Широкий рот и пятна
+    c.strokeStyle = "#14532d";
+    c.lineWidth = 2.6;
+    c.beginPath();
+    c.moveTo(cx - 22, cy - 1);
+    c.quadraticCurveTo(cx, cy + 4, cx + 22, cy - 1);
+    c.stroke();
+    c.fillStyle = "#14532d";
+    c.beginPath();
+    c.arc(cx - 12, cy - 10, 3.2, 0, Math.PI * 2);
+    c.arc(cx + 10, cy - 9, 2.8, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  });
+
+  // mb_icon_4: Блуждающий дух (Wisp из WC3)
+  packer.alloc("mb_icon_4", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(34, 211, 238, 0.65)", "#67e8f9");
+    const cx = x + 48;
+    const cy = y + 48;
+    c.save();
+    const aura = c.createRadialGradient(cx, cy, 4, cx, cy, 34);
+    aura.addColorStop(0, "rgba(255,255,255,0.98)");
+    aura.addColorStop(0.35, "rgba(103,232,249,0.85)");
+    aura.addColorStop(0.75, "rgba(6,182,212,0.35)");
+    aura.addColorStop(1, "rgba(6,182,212,0)");
+    c.fillStyle = aura;
+    c.beginPath();
+    c.arc(cx, cy, 34, 0, Math.PI * 2);
+    c.fill();
+
+    // Вращающиеся рунические дуги
+    c.strokeStyle = "#a5f3fc";
+    c.lineWidth = 2.6;
+    for (let i = 0; i < 4; i++) {
+      const a0 = i * (Math.PI / 2) + 0.25;
+      c.beginPath();
+      c.arc(cx, cy, 25, a0, a0 + 0.95);
+      c.stroke();
+    }
+    // Орбитальные огоньки
+    for (let i = 0; i < 4; i++) {
+      const a = i * (Math.PI / 2) + 0.7;
+      const mx = cx + Math.cos(a) * 25;
+      const my = cy + Math.sin(a) * 25;
+      c.fillStyle = i % 2 === 0 ? "#86efac" : "#67e8f9";
+      c.beginPath();
+      c.arc(mx, my, 4.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      c.arc(mx, my, 2.0, 0, Math.PI * 2);
+      c.fill();
+    }
+    // Яркое ядро
+    c.fillStyle = "#0891b2";
+    c.beginPath();
+    c.arc(cx, cy, 14, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#67e8f9";
+    c.beginPath();
+    c.arc(cx, cy, 11.5, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#ffffff";
+    c.beginPath();
+    c.arc(cx - 1.5, cy - 1.5, 7, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  });
+
+  // 18. Иконки улучшений за семена для 2-го ряда Магазина улучшений (слоты 9..11)
+  // seed_icon_speed: скорость атаки всех башен +10%
+  packer.alloc("seed_icon_speed", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(251, 191, 36, 0.58)", "#fde047");
+    const cx = x + 48;
+    const cy = y + 48;
+    c.save();
+    // Круговые стрелки ускорения
+    c.strokeStyle = "#fef08a";
+    c.lineWidth = 4;
+    c.lineCap = "round";
+    c.beginPath();
+    c.arc(cx, cy, 27, -2.5, -0.35);
+    c.stroke();
+    c.beginPath();
+    c.arc(cx, cy, 27, 0.65, 2.8);
+    c.stroke();
+
+    // Центральная молния скорости
+    c.fillStyle = "#7c2d12";
+    c.beginPath();
+    c.moveTo(cx + 5, cy - 26);
+    c.lineTo(cx - 17, cy + 3);
+    c.lineTo(cx - 2, cy + 3);
+    c.lineTo(cx - 7, cy + 26);
+    c.lineTo(cx + 18, cy - 3);
+    c.lineTo(cx + 3, cy - 3);
+    c.closePath();
+    c.fill();
+
+    const grad = c.createLinearGradient(cx, cy - 24, cx, cy + 24);
+    grad.addColorStop(0, "#fffbeb");
+    grad.addColorStop(0.5, "#fde047");
+    grad.addColorStop(1, "#f97316");
+    c.fillStyle = grad;
+    c.beginPath();
+    c.moveTo(cx + 4, cy - 23);
+    c.lineTo(cx - 14, cy + 2);
+    c.lineTo(cx - 1, cy + 2);
+    c.lineTo(cx - 6, cy + 23);
+    c.lineTo(cx + 15, cy - 2);
+    c.lineTo(cx + 2, cy - 2);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = "#ffffff";
+    c.lineWidth = 1.6;
+    c.stroke();
+    c.restore();
+  });
+
+  // seed_icon_dmg: сила атаки всех башен +10%
+  packer.alloc("seed_icon_dmg", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(239, 68, 68, 0.6)", "#fca5a5");
+    const cx = x + 48;
+    const cy = y + 48;
+    c.save();
+    for (const dir of [-1, 1]) {
+      c.save();
+      c.translate(cx, cy);
+      c.rotate(dir * 0.72);
+      // Клинок меча
+      c.fillStyle = "#0f172a";
+      c.beginPath();
+      c.moveTo(0, -30);
+      c.lineTo(6.5, -14);
+      c.lineTo(5.5, 13);
+      c.lineTo(-5.5, 13);
+      c.lineTo(-6.5, -14);
+      c.closePath();
+      c.fill();
+
+      c.fillStyle = "#e2e8f0";
+      c.beginPath();
+      c.moveTo(0, -27);
+      c.lineTo(4.5, -14);
+      c.lineTo(4, 12);
+      c.lineTo(-4, 12);
+      c.lineTo(-4.5, -14);
+      c.closePath();
+      c.fill();
+
+      c.fillStyle = "#ffffff";
+      c.fillRect(-1.6, -22, 1.8, 32);
+
+      // Золотая гарда и рукоять
+      c.fillStyle = "#b45309";
+      c.fillRect(-10, 11, 20, 4.5);
+      c.fillStyle = "#fde047";
+      c.fillRect(-9, 12, 18, 2.5);
+      c.fillStyle = "#78350f";
+      c.fillRect(-2.5, 15.5, 5, 9);
+      c.fillStyle = "#fbbf24";
+      c.beginPath();
+      c.arc(0, 26, 3.6, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
+    // Вспышка силы в центре пересечения
+    c.fillStyle = "rgba(255, 220, 120, 0.85)";
+    c.beginPath();
+    c.arc(cx, cy - 2, 5.5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  });
+
+  // seed_icon_slow: замедление мобов -5%
+  packer.alloc("seed_icon_slow", 96, 96, (c, x, y) => {
+    drawIconMedalBase(c, x, y, "rgba(56, 189, 248, 0.62)", "#7dd3fc");
+    const cx = x + 48;
+    const cy = y + 48;
+    c.save();
+    // Крупная ледяная снежинка
+    c.strokeStyle = "#0c4a6e";
+    c.lineWidth = 6.5;
+    c.lineCap = "round";
+    for (let k = 0; k < 3; k++) {
+      const a = (k * Math.PI) / 3;
+      c.beginPath();
+      c.moveTo(cx - Math.cos(a) * 26, cy - Math.sin(a) * 26);
+      c.lineTo(cx + Math.cos(a) * 26, cy + Math.sin(a) * 26);
+      c.stroke();
+    }
+    c.strokeStyle = "#bae6fd";
+    c.lineWidth = 3.6;
+    for (let k = 0; k < 6; k++) {
+      const a = (k * Math.PI) / 3;
+      const ex = cx + Math.cos(a) * 25;
+      const ey = cy + Math.sin(a) * 25;
+      c.beginPath();
+      c.moveTo(cx, cy);
+      c.lineTo(ex, ey);
+      c.stroke();
+      const bx = cx + Math.cos(a) * 15;
+      const by = cy + Math.sin(a) * 15;
+      c.beginPath();
+      c.moveTo(bx, by);
+      c.lineTo(bx + Math.cos(a + 0.7) * 8, by + Math.sin(a + 0.7) * 8);
+      c.moveTo(bx, by);
+      c.lineTo(bx + Math.cos(a - 0.7) * 8, by + Math.sin(a - 0.7) * 8);
+      c.stroke();
+    }
+    c.fillStyle = "#ffffff";
+    c.beginPath();
+    c.arc(cx, cy, 5.5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  });
+
   // 10. Доп. кастомные текстуры (снаряды и эффекты попаданий из towerAttacks)
   if (drawExtra) {
     drawExtra(packer, ctx);
@@ -1470,6 +1965,7 @@ export class CoinFxPool {
     s.active = true;
 
     s.img
+      .setFrame("fx_coin")
       .setPosition(s.x, s.y)
       .setAlpha(1)
       .setScale(s.baseScale)
@@ -1477,6 +1973,7 @@ export class CoinFxPool {
       .setVisible(true);
 
     if (s.hasLabel) {
+      s.label.setTint(0xffea70);
       this.applyLabelAmount(s, amount);
       s.label
         .setPosition(s.x - 13 * s.baseScale, s.y)
@@ -1522,6 +2019,7 @@ export class CoinFxPool {
       s.active = true;
 
       s.img
+        .setFrame("fx_coin")
         .setPosition(s.x, s.y)
         .setAlpha(1)
         .setScale(s.baseScale)
@@ -1529,7 +2027,63 @@ export class CoinFxPool {
         .setVisible(true);
 
       if (s.hasLabel) {
+        s.label.setTint(0xffea70);
         this.applyLabelAmount(s, totalAmount);
+        s.label
+          .setPosition(s.x - 13 * s.baseScale, s.y)
+          .setAlpha(1)
+          .setScale(s.baseScale)
+          .setActive(true)
+          .setVisible(true);
+      } else {
+        s.label.setVisible(false).setActive(false);
+      }
+
+      this.activeIndices.push(idx);
+    }
+  }
+
+  public spawnSeedBurst(
+    x: number,
+    y: number,
+    totalSeeds: number,
+    count: number = 9,
+  ) {
+    const labelIdx = Math.floor(count / 2);
+    for (let i = 0; i < count; i++) {
+      const idx = this.allocSlot();
+      if (idx < 0) break;
+
+      const s = this.slots[idx];
+      if (!s.img.scene || s.img.scene.sys.isDestroyed) continue;
+
+      const spread = (i / Math.max(1, count - 1)) * 2 - 1;
+      s.x = x + spread * 8 + (Math.random() - 0.5) * 8;
+      s.y = y - 6 + (Math.random() - 0.5) * 8;
+      s.vx = spread * 85 + (Math.random() - 0.5) * 30;
+      s.vy = -(130 + Math.random() * 95);
+      s.gravity = 410;
+      s.floorY = y + 12 + Math.random() * 16;
+      s.bouncesLeft = 2;
+      s.elapsed = 0;
+      s.duration = 950 + Math.random() * 220;
+      s.spinSpeed = 0.011 + Math.random() * 0.007;
+      s.baseScale = 0.92 + Math.random() * 0.18;
+      s.hasLabel = i === labelIdx && totalSeeds > 0;
+      s.isBurst = true;
+      s.active = true;
+
+      s.img
+        .setFrame("fx_seed")
+        .setPosition(s.x, s.y)
+        .setAlpha(1)
+        .setScale(s.baseScale)
+        .setActive(true)
+        .setVisible(true);
+
+      if (s.hasLabel) {
+        s.label.setTint(0x8aff8a);
+        this.applyLabelAmount(s, totalSeeds);
         s.label
           .setPosition(s.x - 13 * s.baseScale, s.y)
           .setAlpha(1)

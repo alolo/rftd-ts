@@ -180,7 +180,7 @@ export class WaveController {
     const currentConfig = this.scene.waveManager.currentWave;
     if (
       this.scene.waveManager.spawnedMobsCount === currentConfig.count &&
-      this.scene.enemyManager.enemies.length === 0
+      !this.scene.enemyManager.hasActiveWaveEnemies()
     ) {
       const isFinalWave =
         this.scene.waveManager.currentWaveIndex ===

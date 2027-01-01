@@ -22,6 +22,7 @@ import {
 import { drawTier2Direction } from "./tier2Drawers";
 import { drawTier3 } from "./tier3Drawers";
 import { drawTier4 } from "./tier4Drawers";
+import { drawMiniBossMob } from "./minibossDrawers";
 import type { SpriteDirection } from "../types/mob.ts";
 
 export type { SpriteDirection };
@@ -1386,7 +1387,9 @@ export function drawMobFrame(
 
   // All source frames have a right-facing side profile. Consumers can still
   // use CSS/canvas scaleX(-1) when a lane needs the opposite direction.
-  if (mobId >= 31 && mobId <= 40) {
+  if (mobId >= 41 && mobId <= 44) {
+    drawMiniBossMob(ctx, mobId, normFrame, effectiveDir);
+  } else if (mobId >= 31 && mobId <= 40) {
     drawTier4(ctx, mobId, normFrame, effectiveDir);
   } else if (mobId >= 21 && mobId <= 30) {
     drawTier3(ctx, mobId, normFrame, effectiveDir);

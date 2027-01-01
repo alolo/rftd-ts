@@ -1,5 +1,59 @@
 import type { EnemyConfig } from "./EnemyTypes";
 
+export interface MiniBossSpec {
+  variantId: number;
+  name: string;
+  bossWave: 10 | 20 | 30 | 40;
+  hpRatio: number;
+  unlockWave: number;
+  cooldownSec: number;
+  seedReward: number;
+  iconFrame: string;
+}
+
+export const MINI_BOSS_SPECS: readonly MiniBossSpec[] = [
+  {
+    variantId: 1,
+    name: "Пингвин",
+    bossWave: 10,
+    hpRatio: 0.5,
+    unlockWave: 6,
+    cooldownSec: 320,
+    seedReward: 20,
+    iconFrame: "mb_icon_1",
+  },
+  {
+    variantId: 2,
+    name: "Пони",
+    bossWave: 20,
+    hpRatio: 0.5,
+    unlockWave: 14,
+    cooldownSec: 320,
+    seedReward: 30,
+    iconFrame: "mb_icon_2",
+  },
+  {
+    variantId: 3,
+    name: "Гигантская лягушка",
+    bossWave: 30,
+    hpRatio: 0.5,
+    unlockWave: 23,
+    cooldownSec: 320,
+    seedReward: 50,
+    iconFrame: "mb_icon_3",
+  },
+  {
+    variantId: 4,
+    name: "Блуждающий дух",
+    bossWave: 40,
+    hpRatio: 0.4,
+    unlockWave: 31,
+    cooldownSec: 320,
+    seedReward: 100,
+    iconFrame: "mb_icon_4",
+  },
+];
+
 export const ENEMY_CONFIG: Record<string, EnemyConfig> = {
   normal: {
     variants: {
@@ -480,6 +534,55 @@ export const ENEMY_CONFIG: Record<string, EnemyConfig> = {
         radius: 35,
         studioMobId: 40,
         frameRate: 6,
+        tier: 4,
+      },
+    },
+  },
+
+  miniboss: {
+    variants: {
+      1: {
+        name: "Пингвин",
+        archetype: "miniboss",
+        baseHp: 1000,
+        speed: 62,
+        color: 0x38bdf8,
+        radius: 28,
+        studioMobId: 41,
+        frameRate: 8,
+        tier: 1,
+      },
+      2: {
+        name: "Пони",
+        archetype: "miniboss",
+        baseHp: 1000,
+        speed: 74,
+        color: 0xf59e0b,
+        radius: 29,
+        studioMobId: 42,
+        frameRate: 8,
+        tier: 2,
+      },
+      3: {
+        name: "Гигантская лягушка",
+        archetype: "miniboss",
+        baseHp: 1000,
+        speed: 56,
+        color: 0x22c55e,
+        radius: 32,
+        studioMobId: 43,
+        frameRate: 7,
+        tier: 3,
+      },
+      4: {
+        name: "Блуждающий дух",
+        archetype: "miniboss",
+        baseHp: 1000,
+        speed: 66,
+        color: 0x22d3ee,
+        radius: 30,
+        studioMobId: 44,
+        frameRate: 8,
         tier: 4,
       },
     },

@@ -1,6 +1,8 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "../main";
 import { Enemy } from "../enemies/enemy";
+import { MINI_BOSS_SPECS } from "../enemies/EnemyConfig";
+import { WAVES_CONFIG } from "../waves";
 import { Skeleton } from "../skeleton";
 import { Mine } from "../mine";
 import {
@@ -67,9 +69,13 @@ export class EnemyManager {
   public skeletons: Skeleton[] = [];
   public mines: Mine[] = [];
   public groundZones: GroundZone[] = [];
+  public miniBossCooldowns: number[] = [0, 0, 0, 0];
+  public miniBossKills: number[] = [0, 0, 0, 0];
+  private miniBossWasReady: boolean[] = [false, false, false, false];
   private activeWaves: ActiveWaveVisual[] = [];
   private coinPool: CoinFxPool;
   private goldDirtyThisFrame: boolean = false;
+  private woodDirtyThisFrame: boolean = false;
 
   constructor(scene: MainScene) {
     this.scene = scene;
@@ -77,6 +83,112 @@ export class EnemyManager {
     const cleanup = () => this.clearActiveWaves();
     scene.events.once("shutdown", cleanup);
     scene.events.once("destroy", cleanup);
+  }
+
+  public resetMiniBosses() {
+    this.miniBossCooldowns = [0, 0, 0, 0];
+    this.miniBossKills = [0, 0, 0, 0];
+    this.miniBossWasReady = [false, false, false, false];
+  }
+
+  public checkMiniBossReadiness(notify: boolean = true) {
+    if (this.scene.isGameOver || this.scene.waveManager.state === "menu") {
+      return;
+    }
+    const currentWave = this.getCurrentUnlockWave();
+    for (let i = 0; i < MINI_BOSS_SPECS.length; i++) {
+      const spec = MINI_BOSS_SPECS[i];
+      const isReady =
+        currentWave >= spec.unlockWave && this.miniBossCooldowns[i] <= 0;
+      if (isReady && !this.miniBossWasReady[i]) {
+        this.miniBossWasReady[i] = true;
+        if (notify) {
+          this.scene.showNotification(
+            `Мини босс ${spec.name} готов к призыву`,
+          );
+        }
+      } else if (!isReady) {
+        this.miniBossWasReady[i] = false;
+      }
+    }
+  }
+
+  public getCurrentUnlockWave(): number {
+    return this.scene.waveManager.currentWaveIndex + 1;
+  }
+
+  public getMiniBossMaxHp(index: number): number {
+    const spec = MINI_BOSS_SPECS[index];
+    if (!spec) return 0;
+    const bossCfg = WAVES_CONFIG[spec.bossWave - 1];
+    const hpMult =
+      (bossCfg?.hpMultiplier ?? 10) *
+      this.scene.difficultyMultiplier *
+      spec.hpRatio;
+    return Math.floor(1000 * hpMult);
+  }
+
+  public hasActiveWaveEnemies(): boolean {
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (!this.enemies[i].isDead && !this.enemies[i].isMiniBoss) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public trySpawnMiniBoss(index: number): boolean {
+    if (
+      this.scene.isGameOver ||
+      this.scene.isPaused ||
+      this.scene.waveManager.state === "menu"
+    ) {
+      return false;
+    }
+
+    const spec = MINI_BOSS_SPECS[index];
+    if (!spec) return false;
+
+    const currentWave = this.getCurrentUnlockWave();
+    if (currentWave < spec.unlockWave) {
+      this.scene.showNotification(
+        `${spec.name} доступен с ${spec.unlockWave}-й волны!`,
+      );
+      return false;
+    }
+
+    if (this.miniBossCooldowns[index] > 0) {
+      const remSec = Math.ceil(this.miniBossCooldowns[index] / 1000);
+      this.scene.showNotification(
+        `${spec.name} на перезарядке (${remSec} сек)!`,
+      );
+      return false;
+    }
+
+    const bossCfg = WAVES_CONFIG[spec.bossWave - 1];
+    const hpMultiplier =
+      (bossCfg?.hpMultiplier ?? 10) *
+      this.scene.difficultyMultiplier *
+      spec.hpRatio;
+
+    const mb = new Enemy(
+      this.scene,
+      this.scene.enemyPath,
+      this.scene.CELL_SIZE,
+      "miniboss",
+      spec.variantId,
+      hpMultiplier,
+      (e: Enemy) => this.handleEnemyReachedEnd(e),
+      currentWave,
+      (e: Enemy, x: number, y: number) => this.handleEnemyKilled(e, x, y),
+      spec.seedReward,
+    );
+    this.enemies.push(mb);
+    this.miniBossCooldowns[index] = spec.cooldownSec * 1000;
+    this.miniBossWasReady[index] = false;
+    this.scene.market?.updateMiniBossUI();
+    this.scene.showNotification(`Призван мини-босс: ${spec.name}!`);
+    return true;
   }
 
   public spawnEnemy(
@@ -101,6 +213,20 @@ export class EnemyManager {
 
   private handleEnemyKilled(enemy: Enemy, x: number, y: number) {
     if (this.scene.isGameOver) return;
+
+    if (enemy.isMiniBoss) {
+      const mbIdx = enemy.variantId - 1;
+      if (mbIdx >= 0 && mbIdx < this.miniBossKills.length) {
+        this.miniBossKills[mbIdx]++;
+      }
+      if (enemy.seedReward > 0) {
+        this.scene.economy.addWood(enemy.seedReward);
+        this.woodDirtyThisFrame = true;
+        this.coinPool.spawnSeedBurst(x, y, enemy.seedReward, 9);
+      }
+      return;
+    }
+
     const reward = this.scene.economy.rollKillGold(
       enemy.spawnWave,
       this.scene.currentDifficultyLevel,
@@ -335,7 +461,7 @@ export class EnemyManager {
   private handleEnemyReachedEnd(enemy: Enemy) {
     if (this.scene.isGameOver) return;
 
-    const damage = enemy.isBoss ? 10 : 1;
+    const damage = enemy.isBoss ? 10 : enemy.isMiniBoss ? 5 : 1;
     this.scene.playerLives -= damage;
     if (this.scene.playerLives < 0) this.scene.playerLives = 0;
 
@@ -471,12 +597,25 @@ export class EnemyManager {
       if (m.isDead) this.mines.splice(i, 1);
     }
 
+    if (this.scene.waveManager.state !== "menu") {
+      for (let i = 0; i < this.miniBossCooldowns.length; i++) {
+        if (this.miniBossCooldowns[i] > 0) {
+          this.miniBossCooldowns[i] = Math.max(0, this.miniBossCooldowns[i] - delta);
+        }
+      }
+      this.checkMiniBossReadiness(true);
+    }
+
     this.coinPool.update(delta);
     this.updateActiveWaves(delta);
 
     if (this.goldDirtyThisFrame) {
       this.goldDirtyThisFrame = false;
       this.scene.goldText.setText(`: ${this.scene.economy.gold}`);
+    }
+    if (this.woodDirtyThisFrame) {
+      this.woodDirtyThisFrame = false;
+      this.scene.woodText.setText(`: ${this.scene.economy.wood}`);
     }
   }
 

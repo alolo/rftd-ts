@@ -1,16 +1,28 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "./main";
 import { Tower } from "./tower";
+import { MINI_BOSS_SPECS } from "./enemies/EnemyConfig";
+import { FX_ATLAS_KEY } from "./fxAtlas";
 import { attachTooltipWithAction } from "./tooltip";
 import { createCurvedTitle } from "./ui/CurvedTitle";
+
+interface MiniBossSlotVisual {
+  index: number;
+  icon: Phaser.GameObjects.Image;
+  shade: Phaser.GameObjects.Image;
+  statusText: Phaser.GameObjects.Text;
+  lastKey: string;
+}
 
 export class Market {
   public container!: Phaser.GameObjects.Container;
 
   private readonly UI_SCALE = 1.3;
   private readonly MENU_WIDTH = Math.round(512 * 1.3);
-  private readonly MENU_HEIGHT = Math.round(336 * 1.3);
+  private readonly MENU_HEIGHT = Math.round(396 * 1.3);
   private readonly MENU_BOTTOM_MARGIN = 20;
+  private miniBossVisuals: MiniBossSlotVisual[] = [];
+  private seedUpgradeBadges: Record<number, Phaser.GameObjects.Text> = {};
 
   constructor(private scene: MainScene) {
     this.createUI();
@@ -102,16 +114,17 @@ export class Market {
     this.container.add([marketBlocker, bg, banner, title, btnClose]);
 
     const cols = 4;
-    const rows = 4;
+    const rows = 5;
     const cellSize = Math.round(48 * this.UI_SCALE);
     const spacingX = Math.round(90 * this.UI_SCALE);
-    const spacingY = Math.round(56 * this.UI_SCALE);
+    const spacingY = Math.round(54 * this.UI_SCALE);
     const startX = -((cols - 1) * spacingX) / 2;
-    const startY = -((rows - 1) * spacingY) / 2.25;
+    const startY = -((rows - 1) * spacingY) / 2 + Math.round(12 * this.UI_SCALE);
 
     const allSlotBg = this.scene.add.graphics();
     const slotFrames: Phaser.GameObjects.Image[] = [];
     const icons: Phaser.GameObjects.Image[] = [];
+    const overlays: Phaser.GameObjects.GameObject[] = [];
     const zones: Phaser.GameObjects.Zone[] = [];
 
     const itemFrames: (string | null)[] = [
@@ -124,16 +137,20 @@ export class Market {
       "attackDark",
       null,
       "ticket",
-      null,
-      null,
-      null,
+      "seed_icon_speed",
+      "seed_icon_dmg",
+      "seed_icon_slow",
       "priceUp",
       "attackUp",
       "couponDiscount",
       "couponReroll",
+      "mb_icon_1",
+      "mb_icon_2",
+      "mb_icon_3",
+      "mb_icon_4",
     ];
 
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 20; i++) {
       const col = i % cols;
       const row = Math.floor(i / cols);
       const slotX = startX + col * spacingX;
@@ -163,15 +180,87 @@ export class Market {
 
       const frameName = itemFrames[i];
       if (frameName) {
-        const iconImg = this.scene.add.image(slotX, slotY, "icon", frameName);
+        const isFxAtlasSlot = i >= 16 || (i >= 9 && i <= 11);
+        const isMiniBossSlot = i >= 16;
+        const texKey = isFxAtlasSlot ? FX_ATLAS_KEY : "icon";
+        const iconImg = this.scene.add.image(slotX, slotY, texKey, frameName);
 
-        const frame = this.scene.textures.getFrame("icon", frameName);
+        const frame = this.scene.textures.getFrame(texKey, frameName);
         const maxDim = frame ? Math.max(frame.width, frame.height) : 128;
-        const baseScale = Math.round(40 * this.UI_SCALE) / maxDim;
+        const targetIconPx = isFxAtlasSlot
+          ? Math.round(44 * this.UI_SCALE)
+          : Math.round(40 * this.UI_SCALE);
+        const baseScale = targetIconPx / maxDim;
 
         iconImg.setScale(baseScale);
         iconImg.setData("baseScale", baseScale);
         icons.push(iconImg);
+
+        if (i >= 9 && i <= 11) {
+          const lvlBadge = this.scene.add
+            .text(
+              slotX + cellSize / 2 - 3,
+              slotY + cellSize / 2 - 1,
+              "0/3",
+              {
+                fontSize: `${Math.round(11 * this.UI_SCALE)}px`,
+                color: "#ffd54f",
+                fontStyle: "bold",
+                stroke: "#000000",
+                strokeThickness: 3,
+              },
+            )
+            .setOrigin(1, 1);
+          overlays.push(lvlBadge);
+          this.seedUpgradeBadges[i] = lvlBadge;
+        }
+
+        if (isMiniBossSlot) {
+          const mbIndex = i - 16;
+          const spec = MINI_BOSS_SPECS[mbIndex];
+          const rewardBadge = this.scene.add
+            .text(
+              slotX + cellSize / 2 - 3,
+              slotY + cellSize / 2 - 1,
+              `+${spec.seedReward}`,
+              {
+                fontSize: `${Math.round(11 * this.UI_SCALE)}px`,
+                color: "#8aff8a",
+                fontStyle: "bold",
+                stroke: "#000000",
+                strokeThickness: 3,
+              },
+            )
+            .setOrigin(1, 1);
+
+          const shade = this.scene.add
+            .image(slotX, slotY, FX_ATLAS_KEY, "white_px")
+            .setDisplaySize(cellSize - 4, cellSize - 4)
+            .setTint(0x000000)
+            .setAlpha(0.68)
+            .setVisible(false);
+
+          const statusText = this.scene.add
+            .text(slotX, slotY, "", {
+              fontSize: `${Math.round(13 * this.UI_SCALE)}px`,
+              color: "#ffd54f",
+              fontStyle: "bold",
+              stroke: "#000000",
+              strokeThickness: 4,
+              align: "center",
+            })
+            .setOrigin(0.5)
+            .setVisible(false);
+
+          overlays.push(rewardBadge, shade, statusText);
+          this.miniBossVisuals.push({
+            index: mbIndex,
+            icon: iconImg,
+            shade,
+            statusText,
+            lastKey: "",
+          });
+        }
 
         const zone = this.setupMarketItem(
           i,
@@ -187,6 +276,7 @@ export class Market {
     this.container.add(allSlotBg);
     this.container.add(slotFrames);
     this.container.add(icons);
+    this.container.add(overlays);
     this.container.add(zones);
   }
 
@@ -239,6 +329,68 @@ export class Market {
           this.scene.showNotification("Счастливый билет куплен!");
         } else this.scene.showNotification("Недостаточно семян!");
       };
+    } else if (index === 9) {
+      getTooltip = () => {
+        const lvl = this.scene.economy.seedAttackSpeedLevel;
+        return (
+          `Скорость атаки ВСЕХ башен +10%\n` +
+          `Уровень: ${lvl}/3 (+${lvl * 10}%)\n` +
+          `Цена: ${lvl >= 3 ? "МАКСИМУМ" : "50 семян"}`
+        );
+      };
+      buyAction = () => {
+        const lvl = this.scene.economy.seedAttackSpeedLevel;
+        if (lvl >= 3) {
+          this.scene.showNotification("Максимальный уровень!");
+        } else if (this.scene.economy.spendWood(50)) {
+          this.scene.economy.seedAttackSpeedLevel++;
+          this.scene.woodText.setText(`: ${this.scene.economy.wood}`);
+          this.updateSeedUpgradeUI();
+          this.scene.builder.updateAllAuras();
+          this.scene.showNotification("Скорость атаки башен повышена!");
+        } else this.scene.showNotification("Недостаточно семян!");
+      };
+    } else if (index === 10) {
+      getTooltip = () => {
+        const lvl = this.scene.economy.seedDamageLevel;
+        return (
+          `Сила атаки ВСЕХ башен +10%\n` +
+          `Уровень: ${lvl}/3 (+${lvl * 10}%)\n` +
+          `Цена: ${lvl >= 3 ? "МАКСИМУМ" : "50 семян"}`
+        );
+      };
+      buyAction = () => {
+        const lvl = this.scene.economy.seedDamageLevel;
+        if (lvl >= 3) {
+          this.scene.showNotification("Максимальный уровень!");
+        } else if (this.scene.economy.spendWood(50)) {
+          this.scene.economy.seedDamageLevel++;
+          this.scene.woodText.setText(`: ${this.scene.economy.wood}`);
+          this.updateSeedUpgradeUI();
+          this.scene.builder.updateAllAuras();
+          this.scene.showNotification("Сила атаки башен повышена!");
+        } else this.scene.showNotification("Недостаточно семян!");
+      };
+    } else if (index === 11) {
+      getTooltip = () => {
+        const lvl = this.scene.economy.seedEnemySlowLevel;
+        return (
+          `Замедление мобов -5% (кроме иммунных)\n` +
+          `Уровень: ${lvl}/3 (-${lvl * 5}% к скорости)\n` +
+          `Цена: ${lvl >= 3 ? "МАКСИМУМ" : "50 семян"}`
+        );
+      };
+      buyAction = () => {
+        const lvl = this.scene.economy.seedEnemySlowLevel;
+        if (lvl >= 3) {
+          this.scene.showNotification("Максимальный уровень!");
+        } else if (this.scene.economy.spendWood(50)) {
+          this.scene.economy.seedEnemySlowLevel++;
+          this.scene.woodText.setText(`: ${this.scene.economy.wood}`);
+          this.updateSeedUpgradeUI();
+          this.scene.showNotification("Замедление мобов усилено!");
+        } else this.scene.showNotification("Недостаточно семян!");
+      };
     } else if (index === 12) {
       getTooltip = () =>
         `+20% к базовой цене всех овощей\nКуплено: ${Math.round((this.scene.economy.cropPriceBonus - 1) * 5)} раз\nЦена: 1 медаль`;
@@ -281,6 +433,31 @@ export class Market {
           this.scene.medalsText.setText(`: ${this.scene.economy.medals}`);
           this.scene.showNotification("Заряды замены получены!");
         } else this.scene.showNotification("Недостаточно медалей!");
+      };
+    } else if (index >= 16 && index <= 19) {
+      const mbIdx = index - 16;
+      const spec = MINI_BOSS_SPECS[mbIdx];
+      getTooltip = () => {
+        const hp = this.scene.enemyManager.getMiniBossMaxHp(mbIdx);
+        const currentWave = this.scene.enemyManager.getCurrentUnlockWave();
+        const cdMs = this.scene.enemyManager.miniBossCooldowns[mbIdx] || 0;
+        const kills = this.scene.enemyManager.miniBossKills[mbIdx] || 0;
+        let statusLine = "Готов к вызову (бесплатно)!";
+        if (currentWave < spec.unlockWave) {
+          statusLine = `Закрыто: доступен с ${spec.unlockWave}-й волны`;
+        } else if (cdMs > 0) {
+          statusLine = `Перезарядка: ${this.formatCooldown(cdMs)}`;
+        }
+        return (
+          `Мини-босс: ${spec.name}\n` +
+          `ХП: ${hp.toLocaleString("ru-RU")} · Награда: ${spec.seedReward} семян\n` +
+          `Убито за игру: ${kills} · КД: ${spec.cooldownSec} сек\n` +
+          `Пропуск к базе: -5 жизней\n` +
+          statusLine
+        );
+      };
+      buyAction = () => {
+        this.scene.enemyManager.trySpawnMiniBoss(mbIdx);
       };
     }
 
@@ -326,7 +503,69 @@ export class Market {
     return zone;
   }
 
+  private formatCooldown(ms: number): string {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${min}:${String(sec).padStart(2, "0")}`;
+  }
+
+  public updateMiniBossUI() {
+    if (!this.scene?.enemyManager) return;
+    const currentWave = this.scene.enemyManager.getCurrentUnlockWave();
+
+    for (let i = 0; i < this.miniBossVisuals.length; i++) {
+      const vis = this.miniBossVisuals[i];
+      const spec = MINI_BOSS_SPECS[vis.index];
+      const cdMs = this.scene.enemyManager.miniBossCooldowns[vis.index] || 0;
+
+      let key = "ready";
+      let text = "";
+      let color = "#ffd54f";
+      if (currentWave < spec.unlockWave) {
+        key = `lock_${spec.unlockWave}`;
+        text = `В${spec.unlockWave}`;
+        color = "#ff8a80";
+      } else if (cdMs > 0) {
+        const sec = Math.ceil(cdMs / 1000);
+        key = `cd_${sec}`;
+        text = this.formatCooldown(cdMs);
+        color = "#ffffff";
+      }
+
+      if (key === vis.lastKey) continue;
+      vis.lastKey = key;
+
+      if (key === "ready") {
+        vis.shade.setVisible(false);
+        vis.statusText.setVisible(false);
+        vis.icon.clearTint();
+      } else {
+        vis.shade.setVisible(true);
+        vis.statusText.setText(text).setColor(color).setVisible(true);
+        vis.icon.setTint(0x888888);
+      }
+    }
+  }
+
+  public updateSeedUpgradeUI() {
+    if (!this.scene?.economy) return;
+    const levels: Record<number, number> = {
+      9: this.scene.economy.seedAttackSpeedLevel,
+      10: this.scene.economy.seedDamageLevel,
+      11: this.scene.economy.seedEnemySlowLevel,
+    };
+    for (const [slotIdxStr, lvl] of Object.entries(levels)) {
+      const badge = this.seedUpgradeBadges[Number(slotIdxStr)];
+      if (!badge) continue;
+      badge.setText(`${lvl}/3`);
+      badge.setColor(lvl >= 3 ? "#8aff8a" : "#ffd54f");
+    }
+  }
+
   public show() {
+    this.updateSeedUpgradeUI();
+    this.updateMiniBossUI();
     this.container.setVisible(true);
   }
 

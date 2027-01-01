@@ -1203,7 +1203,7 @@ export class Tower {
       this.poisonChance > 0 &&
       Phaser.Math.FloatBetween(0, 1) <= this.poisonChance
     ) {
-      const duration = target.isBoss ? 2 : 4;
+      const duration = target.isBoss || target.isMiniBoss ? 2 : 4;
       target.applyPoison(this.poisonDamage * buffMult, duration);
     }
 
@@ -1370,10 +1370,11 @@ export class Tower {
       Phaser.Math.FloatBetween(0, 1) <= this.stunChance
     ) {
       let extraStunDmg = this.stunDamage * buffMult;
-      if (this.stunExtraDmgPctNormal > 0 && !target.isBoss) {
+      const isBossLike = target.isBoss || target.isMiniBoss;
+      if (this.stunExtraDmgPctNormal > 0 && !isBossLike) {
         extraStunDmg += damage * this.stunExtraDmgPctNormal;
       }
-      if (this.stunExtraDmgPctBoss > 0 && target.isBoss) {
+      if (this.stunExtraDmgPctBoss > 0 && isBossLike) {
         extraStunDmg += damage * this.stunExtraDmgPctBoss;
       }
 
@@ -1930,7 +1931,10 @@ export class Tower {
 
     if (economy) {
       const typeLvl = economy.damageUpgrades[this.damageType] || 0;
-      buffMultiplier = typeLvl * 0.15 + economy.globalDamageBuff;
+      buffMultiplier =
+        typeLvl * 0.15 +
+        economy.globalDamageBuff +
+        (economy.seedDamageLevel || 0) * 0.1;
     }
 
     return {
@@ -1945,7 +1949,10 @@ export class Tower {
 
     if (economy) {
       const typeLvl = economy.damageUpgrades[this.damageType] || 0;
-      buffMultiplier = typeLvl * 0.15 + economy.globalDamageBuff;
+      buffMultiplier =
+        typeLvl * 0.15 +
+        economy.globalDamageBuff +
+        (economy.seedDamageLevel || 0) * 0.1;
     }
 
     const baseMin = this.minDamage;
@@ -1993,6 +2000,9 @@ export class Tower {
     if (mainScene.metaProgress) {
       const titleBuff = mainScene.metaProgress.currentTitleId * 0.01; // до 11% (0.11)
       rate = rate * (1 - titleBuff);
+    }
+    if (mainScene.economy?.seedAttackSpeedLevel > 0) {
+      rate /= 1 + mainScene.economy.seedAttackSpeedLevel * 0.1;
     }
 
     return rate;

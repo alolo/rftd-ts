@@ -1,10 +1,16 @@
 import * as Phaser from "phaser";
 import type { EnemyStats } from "./EnemyTypes";
-import { MOBS_ATLAS_KEY } from "./mobGenerator/MobTextures";
+import type { GaitKind } from "./EnemyMotion";
+import {
+  FRAME_SIZE,
+  MOBS_ATLAS_KEY,
+  getMobFrame,
+} from "./mobGenerator/MobTextures";
 import { FX_ATLAS_KEY, HP_FONT_KEY } from "../fxAtlas";
 
 export class EnemyRenderer {
   public sprite: Phaser.GameObjects.Sprite;
+  public shadowImg: Phaser.GameObjects.Image | null = null;
   public hpBarBg: Phaser.GameObjects.Image;
   public hpBarFill: Phaser.GameObjects.Image;
   public hpText: Phaser.GameObjects.BitmapText;
@@ -13,11 +19,21 @@ export class EnemyRenderer {
   public readonly topY: number;
   public readonly yShift: number;
   private readonly baseSpriteSize: number;
+  private readonly baseScale: number;
+  private readonly footDist: number;
+  private readonly studioMobId: number;
+  private readonly shadowScaleX: number;
+  private readonly phaseLockedFrames: boolean;
 
   private scene: Phaser.Scene;
   private particleTime = 0;
   private currentTint: number | null = null;
   private lastFlipX: boolean | null = null;
+  private lastPhaseFrame = -1;
+  private currentSurgeX = 0;
+  private currentSurgeY = 0;
+  private rootSqueezeX = 1;
+  private rootSqueezeY = 1;
 
   private baseKey: string;
   private currentDirection: "front" | "side" | "back" | null = null;
@@ -56,8 +72,17 @@ export class EnemyRenderer {
   private readonly ROOT_CINCH_MS = 110;
   private readonly ROOT_FADE_MS = 200;
 
-  constructor(scene: Phaser.Scene, stats: EnemyStats, cellSize: number) {
+  constructor(
+    scene: Phaser.Scene,
+    stats: EnemyStats,
+    cellSize: number,
+    phaseLockedFrames = false,
+    shadowScaleX = 1,
+  ) {
     this.scene = scene;
+    this.studioMobId = stats.studioMobId;
+    this.phaseLockedFrames = phaseLockedFrames;
+    this.shadowScaleX = shadowScaleX;
     this.baseKey = `mob_${stats.studioMobId}`;
     const sideKey = `${this.baseKey}_side`;
     const sideFrame = `${sideKey}_0`;
@@ -73,6 +98,8 @@ export class EnemyRenderer {
       this.yShift = 0;
       this.topY = 0;
       this.baseSpriteSize = cellSize * 0.5;
+      this.baseScale = 1;
+      this.footDist = 16;
       this.sprite = scene.add.sprite(0, 0, "__DEFAULT");
       this.sprite.setTint(0xff0000);
       this.sprite.setDisplaySize(cellSize * 0.5, cellSize * 0.5);
@@ -101,14 +128,24 @@ export class EnemyRenderer {
     this.yShift = yShift;
     this.topY = yShift - (cellSize * scale) / 2;
     this.baseSpriteSize = cellSize * scale;
+    this.baseScale = this.baseSpriteSize / FRAME_SIZE;
+    this.footDist = 23 * scale;
+
+    this.shadowImg = scene.add
+      .image(0, yShift + this.footDist, FX_ATLAS_KEY, "mob_shadow")
+      .setOrigin(0.5, 0.5);
+    this.shadowImg.setDisplaySize(
+      this.baseSpriteSize * 0.62 * shadowScaleX,
+      this.baseSpriteSize * 0.22,
+    );
 
     this.sprite = scene.add.sprite(0, yShift, MOBS_ATLAS_KEY, sideFrame);
     this.sprite.setDisplaySize(this.baseSpriteSize, this.baseSpriteSize);
     this.sprite.setOrigin(0.5, 0.5);
 
-    if (scene.anims.exists(sideAnim)) {
+    this.currentDirection = "side";
+    if (!phaseLockedFrames && scene.anims.exists(sideAnim)) {
       this.sprite.play(sideAnim);
-      this.currentDirection = "side";
     }
 
     this.hpBarBg = scene.add
@@ -130,10 +167,13 @@ export class EnemyRenderer {
     flipX: boolean,
   ): void {
     if (this.currentDirection !== direction) {
-      const animKey = `${this.baseKey}_${direction}_walk`;
-      if (this.scene.anims.exists(animKey)) {
-        this.sprite.play(animKey);
-        this.currentDirection = direction;
+      this.currentDirection = direction;
+      this.lastPhaseFrame = -1;
+      if (!this.phaseLockedFrames) {
+        const animKey = `${this.baseKey}_${direction}_walk`;
+        if (this.scene.anims.exists(animKey)) {
+          this.sprite.play(animKey);
+        }
       }
     }
 
@@ -141,6 +181,66 @@ export class EnemyRenderer {
     if (flip !== this.lastFlipX) {
       this.lastFlipX = flip;
       this.sprite.setFlipX(flip);
+    }
+  }
+
+  /** Применяет физику веса (подъём над тенью, squash & stretch с опорой на стопы, крен и синхронизацию кадров). */
+  public applyPhysics(
+    z: number,
+    squash: number,
+    tilt: number,
+    surgeX: number,
+    surgeY: number,
+    gaitPhase: number,
+    speedRatio: number,
+    gait: GaitKind,
+  ): void {
+    if (this.baseKey === "__DEFAULT") return;
+
+    this.currentSurgeX = surgeX;
+    this.currentSurgeY = surgeY;
+
+    const clampedSq = squash < -0.28 ? -0.28 : squash > 0.28 ? 0.28 : squash;
+    const ratioY = (1 + clampedSq) * this.rootSqueezeY;
+    const ratioX = (1 / (1 + 0.72 * clampedSq)) * this.rootSqueezeX;
+
+    this.sprite.setScale(this.baseScale * ratioX, this.baseScale * ratioY);
+    this.sprite.setPosition(
+      surgeX,
+      surgeY + this.yShift - z + this.footDist * (1 - ratioY),
+    );
+    this.sprite.setRotation(tilt);
+
+    if (this.shadowImg) {
+      const airFactor = 1 / (1 + Math.max(0, z) * 0.048);
+      const impactSpread = z < 1 && clampedSq < 0 ? 1 - clampedSq * 0.45 : 1;
+      this.shadowImg.setPosition(surgeX, surgeY + this.yShift + this.footDist);
+      this.shadowImg.setDisplaySize(
+        this.baseSpriteSize * 0.62 * this.shadowScaleX * airFactor * impactSpread,
+        this.baseSpriteSize * 0.22 * airFactor * impactSpread,
+      );
+      this.shadowImg.setAlpha(0.35 + 0.55 * airFactor);
+    }
+
+    if (this.phaseLockedFrames && gait === "hopper") {
+      const dir = this.currentDirection || "side";
+      const frameIdx =
+        gaitPhase < 0.28 ? 0 : gaitPhase < 0.42 ? 1 : gaitPhase < 0.76 ? 2 : 3;
+      if (frameIdx !== this.lastPhaseFrame) {
+        this.lastPhaseFrame = frameIdx;
+        const texFrame = getMobFrame(this.studioMobId, dir, frameIdx);
+        if (texFrame) {
+          this.sprite.setFrame(texFrame, false, false);
+        }
+      }
+    } else if (this.sprite.anims) {
+      const targetTs =
+        speedRatio <= 0.02
+          ? 0.2
+          : Math.max(0.35, Math.min(2.0, speedRatio));
+      if (Math.abs(this.sprite.anims.timeScale - targetTs) > 0.05) {
+        this.sprite.anims.timeScale = targetTs;
+      }
     }
   }
 
@@ -251,7 +351,8 @@ export class EnemyRenderer {
     const pulse = 0.6 + Math.sin(this.particleTime * 0.008) * 0.4;
     const spriteBaseY = this.sprite.y;
     const spriteHalfH = (cellSize * this.scale) / 2;
-    const feetY = spriteBaseY + spriteHalfH - 4;
+    const feetY = this.currentSurgeY + this.yShift + this.footDist - 2;
+    const bodyX = this.sprite.x;
     const bodyY = spriteBaseY;
 
     // 2. Ауры под мобом (простые спрайты без перерисовки Graphics)
@@ -261,6 +362,7 @@ export class EnemyRenderer {
       }
       this.slowAuraImg
         .setVisible(true)
+        .setPosition(this.currentSurgeX, feetY)
         .setAlpha(0.75 + pulse * 0.25)
         .setScale(1.0 + pulse * 0.12);
     } else if (this.slowAuraImg?.visible) {
@@ -273,6 +375,7 @@ export class EnemyRenderer {
       }
       this.poisonAuraImg
         .setVisible(true)
+        .setPosition(this.currentSurgeX, feetY)
         .setAlpha(0.72 + pulse * 0.26)
         .setScale(0.98 + pulse * 0.1);
     } else if (this.poisonAuraImg?.visible) {
@@ -285,6 +388,7 @@ export class EnemyRenderer {
       }
       this.burnAuraImg
         .setVisible(true)
+        .setPosition(this.currentSurgeX, feetY)
         .setAlpha(0.78 + pulse * 0.22)
         .setScale(1.0 + pulse * 0.12);
     } else if (this.burnAuraImg?.visible) {
@@ -297,6 +401,7 @@ export class EnemyRenderer {
       }
       this.stunAuraImg
         .setVisible(true)
+        .setPosition(this.currentSurgeX, feetY)
         .setAlpha(0.8 + pulse * 0.2)
         .setScale(1.02 + pulse * 0.1);
     } else if (this.stunAuraImg?.visible) {
@@ -312,7 +417,7 @@ export class EnemyRenderer {
       }
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const phase = (t * 0.85 + i / PARTICLE_COUNT) % 1;
-        const px = (i - 1.5) * 9 + Math.sin(t * 4.5 + i * 1.7) * 4;
+        const px = bodyX + (i - 1.5) * 9 + Math.sin(t * 4.5 + i * 1.7) * 4;
         const py = bodyY + 4 - phase * 36;
         const sc = 0.85 + (1 - phase) * 0.45;
         this.poisonImgs[i]
@@ -334,7 +439,7 @@ export class EnemyRenderer {
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const phase = (t * 1.4 + i / PARTICLE_COUNT) % 1;
         const wobble = Math.sin(t * 10 + i * 2.3) * 4;
-        const px = (i - 1.5) * 9 + wobble;
+        const px = bodyX + (i - 1.5) * 9 + wobble;
         const py = bodyY + 2 - phase * 40;
         const sc = 0.95 + Math.sin(t * 12 + i) * 0.2;
         this.burnImgs[i]
@@ -357,7 +462,7 @@ export class EnemyRenderer {
         const phase = (t * 0.95 + i / PARTICLE_COUNT) % 1;
         const angle = t * 3.2 + (i / PARTICLE_COUNT) * Math.PI * 2;
         const radius = 17 + Math.sin(phase * Math.PI) * 6;
-        const px = Math.cos(angle) * radius;
+        const px = bodyX + Math.cos(angle) * radius;
         const py = bodyY + Math.sin(phase * Math.PI * 2) * 9 - 5;
         const alpha = 0.65 + Math.sin(phase * Math.PI) * 0.35;
         const sc = 0.85 + (1 - Math.abs(phase - 0.5) * 2) * 0.28;
@@ -375,7 +480,7 @@ export class EnemyRenderer {
     }
 
     // 4. Оглушение: орбита и 3 звёздочки
-    const stunY = this.topY - 34;
+    const stunY = bodyY - spriteHalfH - 12;
     if (status.stun) {
       if (!this.stunOrbitImg) {
         this.stunOrbitImg = this.scene.add
@@ -396,11 +501,11 @@ export class EnemyRenderer {
         for (const s of this.stunStarImgs!) s.setVisible(true);
       }
       const glow = 0.7 + Math.sin(t * 6) * 0.3;
-      this.stunOrbitImg.setAlpha(0.7 + glow * 0.3).setScale(1.08);
+      this.stunOrbitImg.setPosition(bodyX, stunY).setAlpha(0.7 + glow * 0.3).setScale(1.08);
 
       for (let i = 0; i < 3; i++) {
         const a = t * 4.5 + (i / 3) * Math.PI * 2;
-        const sx = Math.cos(a) * 16;
+        const sx = bodyX + Math.cos(a) * 16;
         const sy = stunY + Math.sin(a) * 5;
         const depthScale = 0.85 + 0.32 * Math.sin(a);
         this.stunStarImgs![i]
@@ -509,7 +614,8 @@ export class EnemyRenderer {
         this.rootFrontImgs[i]?.setCrop().setVisible(false);
         this.rootLeafImgs[i]?.setVisible(false);
       }
-      this.sprite.setDisplaySize(this.baseSpriteSize, this.baseSpriteSize);
+      this.rootSqueezeX = 1;
+      this.rootSqueezeY = 1;
       return;
     }
 
@@ -563,10 +669,8 @@ export class EnemyRenderer {
         squeezeY = 1.02;
       }
     }
-    this.sprite.setDisplaySize(
-      this.baseSpriteSize * squeezeX,
-      this.baseSpriteSize * squeezeY,
-    );
+    this.rootSqueezeX = squeezeX;
+    this.rootSqueezeY = squeezeY;
 
     const sx = this.rootBaseScaleX * coilWidthMult;
     const sy = this.rootBaseScaleY * (isFading ? 1 - (1 - fadeAlpha) * 0.45 : 1);

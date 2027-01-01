@@ -523,9 +523,14 @@ export class MainScene extends Phaser.Scene {
     this.difficultyMultiplier = multiplier;
     this.isMadnessMode = isMadness;
 
+    this.economy.reset();
     this.economy.resetMadnessGoldAccumulator();
+    this.enemyManager.resetMiniBosses();
     this.economy.gold = startGold;
     this.goldText.setText(`: ${this.economy.gold}`);
+    this.woodText.setText(`: ${this.economy.wood}`);
+    this.medalsText.setText(`: ${this.economy.medals}`);
+    this.market?.updateSeedUpgradeUI();
     this.achievements.resetSession();
     this.waveManager.startNewGame();
     this.waveController.startPrepPhase(this.waveManager.currentWave.prepTime);
@@ -760,6 +765,9 @@ export class MainScene extends Phaser.Scene {
     if (time - this.lastUIUpdateTime > 150) {
       this.lastUIUpdateTime = time;
       this.updateSideMenuRealtime();
+      if (this.market?.isVisible()) {
+        this.market.updateMiniBossUI();
+      }
     }
     if (time - this.lastPassiveAchTime > 1000) {
       this.lastPassiveAchTime = time;

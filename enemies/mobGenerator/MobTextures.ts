@@ -1,24 +1,44 @@
 import * as Phaser from "phaser";
-import { drawMobFrame } from "./mobDrawers";
+import { drawSmoothMobFrame } from "./smooth";
+// Откат к старой пиксель-арт графике: раскомментировать строку ниже и заменить drawSmoothMobFrame на drawMobFrame
+// import { drawMobFrame } from "./legacy/mobDrawers";
 
-export const FRAME_SIZE = 64;
+export const FRAME_SIZE = 80;
+export const LOGICAL_FRAME_SIZE = 64;
 export const FRAME_COUNT = 4;
 export const MOBS_ATLAS_KEY = "mobs_atlas";
 
-export const STUDIO_MOB_IDS = Array.from({ length: 40 }, (_, i) => i + 1);
+export const STUDIO_MOB_IDS = Array.from({ length: 44 }, (_, i) => i + 1);
 
 type Direction = "front" | "side" | "back";
 
 const DIRECTIONS: Direction[] = ["side", "front", "back"];
-const STRIPS_PER_ROW = 8; // 8 * (4 * 64) = 2048px
+const DIR_TO_IDX: Record<Direction, number> = { side: 0, front: 1, back: 2 };
+const STRIPS_PER_ROW = 6; // 6 * (4 * 80) = 1920px <= 2048px
+
+// Плоский кэш кадров [mobId][dirIdx][frameIdx] для быстрой смены кадра без аллокаций строк в update()
+const mobFrameCache: Array<Array<Array<Phaser.Textures.Frame | null>>> = [];
+
+export function getMobFrame(
+  mobId: number,
+  direction: Direction,
+  frameIdx: number,
+): Phaser.Textures.Frame | null {
+  const byMob = mobFrameCache[mobId];
+  if (!byMob) return null;
+  const byDir = byMob[DIR_TO_IDX[direction]];
+  if (!byDir) return null;
+  return byDir[frameIdx] ?? null;
+}
 
 export function registerMobTextures(scene: Phaser.Scene) {
   if (scene.textures.exists(MOBS_ATLAS_KEY)) return;
+  const t0 = performance.now();
 
-  const totalStrips = STUDIO_MOB_IDS.length * DIRECTIONS.length; // 120
-  const rows = Math.ceil(totalStrips / STRIPS_PER_ROW); // 15
-  const atlasW = STRIPS_PER_ROW * FRAME_SIZE * FRAME_COUNT; // 2048
-  const atlasH = rows * FRAME_SIZE; // 960
+  const totalStrips = STUDIO_MOB_IDS.length * DIRECTIONS.length; // 132
+  const rows = Math.ceil(totalStrips / STRIPS_PER_ROW); // 22
+  const atlasW = STRIPS_PER_ROW * FRAME_SIZE * FRAME_COUNT; // 1920
+  const atlasH = rows * FRAME_SIZE; // 1760
 
   const atlasTex = scene.textures.createCanvas(MOBS_ATLAS_KEY, atlasW, atlasH);
   if (!atlasTex) {
@@ -27,7 +47,8 @@ export function registerMobTextures(scene: Phaser.Scene) {
   }
 
   const atlasCtx = atlasTex.getContext();
-  atlasCtx.imageSmoothingEnabled = false;
+  atlasCtx.imageSmoothingEnabled = true;
+  atlasCtx.imageSmoothingQuality = "high";
   atlasCtx.clearRect(0, 0, atlasW, atlasH);
 
   const scratch = document.createElement("canvas");
@@ -35,7 +56,10 @@ export function registerMobTextures(scene: Phaser.Scene) {
   scratch.height = FRAME_SIZE;
   const scratchCtx = scratch.getContext("2d");
   if (!scratchCtx) return;
-  scratchCtx.imageSmoothingEnabled = false;
+  scratchCtx.imageSmoothingEnabled = true;
+  scratchCtx.imageSmoothingQuality = "high";
+  const scale = FRAME_SIZE / LOGICAL_FRAME_SIZE;
+  scratchCtx.setTransform(scale, 0, 0, scale, 0, 0);
 
   let stripIdx = 0;
   let created = 0;
@@ -54,10 +78,19 @@ export function registerMobTextures(scene: Phaser.Scene) {
 
       try {
         for (let frame = 0; frame < FRAME_COUNT; frame++) {
-          drawMobFrame(scratchCtx, mobId, frame, { clear: true, direction });
+          drawSmoothMobFrame(scratchCtx, mobId, frame, { clear: true, direction });
           const fx = baseX + frame * FRAME_SIZE;
           atlasCtx.drawImage(scratch, fx, baseY);
-          atlasTex.add(`${key}_${frame}`, 0, fx, baseY, FRAME_SIZE, FRAME_SIZE);
+          const texFrame = atlasTex.add(
+            `${key}_${frame}`,
+            0,
+            fx,
+            baseY,
+            FRAME_SIZE,
+            FRAME_SIZE,
+          );
+          if (!mobFrameCache[mobId]) mobFrameCache[mobId] = [[], [], []];
+          mobFrameCache[mobId][DIR_TO_IDX[direction]][frame] = texFrame;
         }
 
         if (!scene.anims.exists(animKey)) {
@@ -80,7 +113,9 @@ export function registerMobTextures(scene: Phaser.Scene) {
   }
 
   atlasTex.refresh();
+  atlasTex.setFilter(Phaser.Textures.FilterMode.LINEAR);
+  const elapsedMs = (performance.now() - t0).toFixed(1);
   console.log(
-    `[MobTextures] Packed ${created} strips (${failed} failed) into ${MOBS_ATLAS_KEY} (${atlasW}x${atlasH})`,
+    `[MobTextures] Packed ${created} strips (${failed} failed) into ${MOBS_ATLAS_KEY} (${atlasW}x${atlasH}) in ${elapsedMs}ms`,
   );
 }

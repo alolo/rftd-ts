@@ -43,6 +43,9 @@ export class EconomyManager {
   };
   public globalDamageBuff: number = 0;
   public cropPriceBonus: number = 1.0;
+  public seedAttackSpeedLevel: number = 0;
+  public seedDamageLevel: number = 0;
+  public seedEnemySlowLevel: number = 0;
 
   public readonly COST_CHEAP = 100;
   public readonly COST_EXP = 800;
@@ -88,6 +91,9 @@ export class EconomyManager {
     this.damageUpgrades = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
     this.globalDamageBuff = 0;
     this.cropPriceBonus = 1.0;
+    this.seedAttackSpeedLevel = 0;
+    this.seedDamageLevel = 0;
+    this.seedEnemySlowLevel = 0;
 
     this.rollMarketFluctuations();
   }
