@@ -1,6 +1,19 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "./main";
 import { createCurvedTitle } from "./ui/CurvedTitle";
+import { attachTooltipWithAction, hideTooltip } from "./tooltip";
+
+const PRIZE_TOOLTIP_TEXT =
+  "Возможные призы:\n" +
+  "Джекпот (800з+50д) — 1%\n" +
+  "Медаль (+1) — 4%\n" +
+  "Золото (+100, +300) — 12%\n" +
+  "Семена (+10, +30) — 12%\n" +
+  "Билеты (1 или 3 шт) — 3%\n" +
+  "Неудача (Ничего) — 52%\n" +
+  "Купон на 100% скидку — 4%\n" +
+  "Купон замены башни — 4%\n" +
+  "Два случайных овоща — 8%";
 
 const PRIZES: Array<{
   id: number;
@@ -66,7 +79,6 @@ export class LuckyTicket {
   private resultText!: Phaser.GameObjects.Text;
   private resultIcon!: Phaser.GameObjects.Image;
   private spinBtnText!: Phaser.GameObjects.Text;
-  private prizeTooltip!: Phaser.GameObjects.Text;
   private isSpinning: boolean = false;
 
   constructor(scene: MainScene) {
@@ -174,31 +186,21 @@ export class LuckyTicket {
       })
       .setOrigin(0.5);
 
-    // Кнопка «Крутить»
+    // Кнопка «Крутить» (долгое нажатие на таче / hover на ПК показывают призы без запуска)
     const spinBtnImg = this.scene.add
       .image(0, 90, "ui_v2", "buttonPanelLight")
       .setDisplaySize(229, 60)
       .setInteractive({ useHandCursor: true })
-      .on(
-        "pointerdown",
-        (
-          p: Phaser.Input.Pointer,
-          lx: number,
-          ly: number,
-          e: Phaser.Types.Input.EventData,
-        ) => {
-          e.stopPropagation();
-          this.spin();
-        },
-      )
-      .on("pointerover", () => {
-        spinBtnImg.setTint(0xdddddd);
-        if (!this.isSpinning) this.prizeTooltip.setVisible(true);
-      })
-      .on("pointerout", () => {
-        spinBtnImg.clearTint();
-        this.prizeTooltip.setVisible(false);
-      });
+      .on("pointerover", () => spinBtnImg.setTint(0xdddddd))
+      .on("pointerout", () => spinBtnImg.clearTint());
+
+    attachTooltipWithAction(
+      this.scene,
+      spinBtnImg,
+      () => (this.isSpinning ? "" : PRIZE_TOOLTIP_TEXT),
+      () => this.spin(),
+      { position: "above-target" },
+    );
 
     this.spinBtnText = this.scene.add
       .text(0, 90, "КРУТИТЬ (0)", {
@@ -219,35 +221,6 @@ export class LuckyTicket {
       .on("pointerover", () => btnClose.setTint(0xdddddd))
       .on("pointerout", () => btnClose.clearTint());
 
-    // Тултип с возможными призами — под кнопкой, при hover
-    this.prizeTooltip = this.scene.add
-      .text(
-        0,
-        150,
-        "Возможные призы:\n" +
-          "Джекпот (800з+50д) — 1%\n" +
-          "Медаль (+1) — 4%\n" +
-          "Золото (+100, +300) — 12%\n" +
-          "Семена (+10, +30) — 12%\n" +
-          "Билеты (1 или 3 шт) — 3%\n" +
-          "Неудача (Ничего) — 52%\n" +
-          "Купон на 100% скидку — 4%\n" +
-          "Купон замены башни — 4%\n" +
-          "Два случайных овоща — 8%",
-        {
-          fontSize: "14px",
-          color: "#ffffff",
-          backgroundColor: "#000000dd",
-          padding: { x: 12, y: 10 },
-          align: "left",
-          lineSpacing: 2,
-        },
-      )
-      .setOrigin(0.5, 0)
-      .setVisible(false)
-      .setDepth(410);
-    this.prizeTooltip.setStroke("#000000", 3);
-
     this.container.add([
       blocker,
       bg,
@@ -260,7 +233,6 @@ export class LuckyTicket {
       spinBtnImg,
       this.spinBtnText,
       btnClose,
-      this.prizeTooltip,
     ]);
   }
 
@@ -274,7 +246,7 @@ export class LuckyTicket {
   public hide() {
     if (this.isSpinning || !this.container.visible) return;
     this.container.setVisible(false);
-    this.prizeTooltip.setVisible(false);
+    hideTooltip();
   }
 
   public updateBtnText() {
@@ -312,7 +284,7 @@ export class LuckyTicket {
     this.isSpinning = true;
     this.updateBtnText();
     this.spinBtnText.setAlpha(0.5);
-    this.prizeTooltip.setVisible(false);
+    hideTooltip();
 
     const totalWeight = PRIZES.reduce((sum, prize) => sum + prize.chance, 0);
     const randomNum = Phaser.Math.Between(1, totalWeight);
