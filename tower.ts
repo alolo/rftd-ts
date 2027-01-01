@@ -1,6 +1,13 @@
 import * as Phaser from "phaser";
 import { Enemy } from "./enemies/enemy";
 import { spawnBasicAttack } from "./towerAttacks";
+import {
+  FX_ATLAS_KEY,
+  acquireCritText,
+  acquireFxImage,
+  releaseCritText,
+  releaseFxImage,
+} from "./fxAtlas";
 
 export const TOWER_DICTIONARY: Record<
   number,
@@ -748,7 +755,8 @@ export class Tower {
   private owlBuffChance: number;
   public isOwlBuffed: boolean = false;
   private owlBuffTimer: Phaser.Time.TimerEvent | null = null;
-  private buffVisual: Phaser.GameObjects.Text | null = null;
+  private buffVisual: Phaser.GameObjects.Image | null = null;
+  private owlRingVisual: Phaser.GameObjects.Image | null = null;
   private mineChance: number;
   private mineDamage: number;
   public mineRadius: number;
@@ -762,7 +770,9 @@ export class Tower {
   private selfBuffDuration: number;
   public isSelfBuffed: boolean = false;
   private selfBuffTimer: Phaser.Time.TimerEvent | null = null;
-  private selfBuffVisual: Phaser.GameObjects.Graphics | null = null;
+  private selfBuffVisual: Phaser.GameObjects.Image | null = null;
+  private auraBuffVisual: Phaser.GameObjects.Image | null = null;
+  private nextAttackVisual: Phaser.GameObjects.Image | null = null;
   private stunChance: number;
   private stunDuration: number;
   public stunRadius: number;
@@ -795,10 +805,14 @@ export class Tower {
   private nextAttackBuffDamage: number;
   public hasNextAttackBuff: boolean = false;
   private towerImage!: Phaser.GameObjects.Image;
-  private auraGraphic!: Phaser.GameObjects.Graphics;
+  private auraImage!: Phaser.GameObjects.Image;
   private baseScale: number = 0.5;
   private attackPopStart: number = -1;
   private attackPopDuration: number = 0;
+  private clickPopStart: number = -1;
+  private readonly clickPopDuration: number = 130;
+  private readonly clickPopDepth: number = 0.11;
+  private scaleDirty: boolean = false;
   // Переиспользуемый буфер целей, чтобы не создавать массивы каждый выстрел.
   private targetBuffer: Enemy[] = [];
 
@@ -908,45 +922,75 @@ export class Tower {
     this.nextAttackBuffChance = (stats as any).nextAttackBuffChance || 0;
     this.nextAttackBuffDamage = (stats as any).nextAttackBuffDamage || 0;
     this.nextAttackBuffRange = (stats as any).nextAttackBuffRange || 0;
-    this.auraGraphic = scene.add.graphics();
-    this.drawAura(false);
+    this.auraImage = scene.add.image(
+      cellSize / 2,
+      cellSize - 10,
+      FX_ATLAS_KEY,
+      `tower_aura_0_${(this.level - 1) % 6}`,
+    );
 
     const textureName = `${level}_${variant}`;
 
-this.towerImage = scene.add.image(
-  cellSize / 2,
-  cellSize - 6,
-  "towers",
-  textureName,
-);
+    this.towerImage = scene.add.image(
+      cellSize / 2,
+      cellSize - 6,
+      "towers",
+      textureName,
+    );
     this.towerImage.setOrigin(0.5, 1);
     this.towerImage.setScale(this.baseScale);
 
     this.container = scene.add.container(col * cellSize, row * cellSize, [
-      this.auraGraphic,
+      this.auraImage,
       this.towerImage,
     ]);
     this.container.setDepth(5 + row);
   }
 
+  public triggerClickPop() {
+    this.clickPopStart = this.scene.time.now;
+    this.scaleDirty = true;
+  }
+
   public update(time: number, enemies: Enemy[]) {
-    // Ручная анимация "вздутия" башни после выстрела (вместо tween-объекта на каждый выстрел).
+    // Ручные анимации масштаба башни (выстрел + клик) без создания tween-объектов.
+    let attackScale = 1;
+    let attackActive = false;
     if (this.attackPopStart >= 0) {
       const elapsed = time - this.attackPopStart;
       const total = this.attackPopDuration * 2;
       if (elapsed >= total) {
         this.attackPopStart = -1;
-        this.towerImage.setScale(this.baseScale);
       } else {
+        attackActive = true;
         const p =
           elapsed < this.attackPopDuration
             ? elapsed / this.attackPopDuration
             : 1 - (elapsed - this.attackPopDuration) / this.attackPopDuration;
         const eased = 1 - (1 - p) * (1 - p);
-        const s = this.baseScale * (1 + 0.05 * eased);
-        this.towerImage.setScale(s);
+        attackScale = 1 + 0.05 * eased;
       }
     }
+
+    let clickScale = 1;
+    let clickActive = false;
+    if (this.clickPopStart >= 0) {
+      const clickElapsed = this.scene.time.now - this.clickPopStart;
+      if (clickElapsed < 0 || clickElapsed >= this.clickPopDuration) {
+        this.clickPopStart = -1;
+      } else {
+        clickActive = true;
+        const t = clickElapsed / this.clickPopDuration;
+        clickScale = 1 - this.clickPopDepth * Math.sin(Math.PI * Math.sqrt(t));
+      }
+    }
+
+    if (attackActive || clickActive || this.scaleDirty) {
+      this.towerImage.setScale(this.baseScale * attackScale * clickScale);
+      this.scaleDirty = attackActive || clickActive;
+    }
+
+    this.updateStateAnimations(time);
 
     const actualFireRate = this.getFireRate();
 
@@ -971,6 +1015,31 @@ this.towerImage = scene.add.image(
     const cy = this.centerY;
     const validTargets = this.targetBuffer;
     validTargets.length = 0;
+
+    // Быстрый путь для одиночной цели (90% башен): O(N) без сортировки и лишних записей.
+    if (this.targetCount <= 1) {
+      let best: Enemy | null = null;
+      const mode = this.targetMode;
+      for (let i = 0; i < enemies.length; i++) {
+        const enemy = enemies[i];
+        if (enemy.isDead) continue;
+        const dx = enemy.x - cx;
+        const dy = enemy.y - cy;
+        if (dx * dx + dy * dy > rangeSq) continue;
+
+        if (!best) {
+          best = enemy;
+        } else if (mode === 1) {
+          if (enemy.hp < best.hp) best = enemy;
+        } else if (mode === 2) {
+          if (enemy.hp > best.hp) best = enemy;
+        } else {
+          if (enemy.pathIndex > best.pathIndex) best = enemy;
+        }
+      }
+      if (best) validTargets.push(best);
+      return validTargets;
+    }
 
     for (let i = 0; i < enemies.length; i++) {
       const enemy = enemies[i];
@@ -1006,17 +1075,22 @@ this.towerImage = scene.add.image(
       damage += this.nextAttackBuffDamage * buffMult;
       this.hasNextAttackBuff = false;
 
-      const buffRing = this.scene.add.graphics();
-      buffRing.lineStyle(4, 0x00ffaa, 1);
-      buffRing.setPosition(this.centerX, this.centerY);
-      buffRing.strokeCircle(0, 0, this.cellSize / 2);
-      buffRing.setDepth(4);
+      const buffRing = acquireFxImage(
+        this.scene,
+        "fx_ring",
+        this.centerX,
+        this.centerY,
+        4,
+      );
+      buffRing
+        .setTint(0x00ffaa)
+        .setScale((this.cellSize / 2) / 28);
       this.scene.tweens.add({
         targets: buffRing,
-        scale: 2.5,
+        scale: (this.cellSize / 2) / 28 * 2.5,
         alpha: 0,
         duration: 400,
-        onComplete: () => buffRing.destroy(),
+        onComplete: () => releaseFxImage(this.scene, buffRing),
       });
     }
 
@@ -1092,24 +1166,22 @@ this.towerImage = scene.add.image(
         // Камень душ (6-1) — столб душ + вспышка
         (this.scene as any).enemyManager.spawnSoulCrit(target.x, target.y);
       } else {
-        // Остальные crit-башни (Пулемёт 4-3 и др.) — старый текст
-        const critText = this.scene.add
-          .text(target.x, target.y - 20, `${damage}!`, {
-            fontSize: "20px",
-            color: "#ff3333",
-            fontStyle: "bold",
-            stroke: "#000000",
-            strokeThickness: 4,
-          })
-          .setOrigin(0.5)
-          .setDepth(20);
+        // Остальные crit-башни (Пулемёт 4-3 и др.) — пул BitmapText без аллокаций и Canvas2D
+        const critText = acquireCritText(
+          this.scene,
+          target.x,
+          target.y - 20,
+          `${damage}!`,
+          20,
+          0xff3333,
+        );
         this.scene.tweens.add({
           targets: critText,
           y: target.y - 60,
           alpha: 0,
           duration: 800,
           ease: "Power1",
-          onComplete: () => critText.destroy(),
+          onComplete: () => releaseCritText(this.scene, critText),
         });
       }
     }
@@ -1139,30 +1211,33 @@ this.towerImage = scene.add.image(
       this.splashRadius > 0 &&
       Phaser.Math.FloatBetween(0, 1) <= this.splashChance
     ) {
-      enemies.forEach((enemy) => {
-        if (enemy === target || enemy.isDead) return;
+      const rSq = this.splashRadius * this.splashRadius;
+      const aoeDamage =
+        this.splashDamage > 0 ? this.splashDamage * buffMult : damage;
+      const tx = target.x;
+      const ty = target.y;
+      for (let i = 0; i < enemies.length; i++) {
+        const enemy = enemies[i];
+        if (enemy === target || enemy.isDead) continue;
 
-        const dx = enemy.x - target.x;
-        const dy = enemy.y - target.y;
-        const distance = Math.sqrt(dx * dx + dy * dy);
-
-        if (distance <= this.splashRadius) {
-          const aoeDamage =
-            this.splashDamage > 0 ? this.splashDamage * buffMult : damage;
+        const dx = enemy.x - tx;
+        const dy = enemy.y - ty;
+        if (dx * dx + dy * dy <= rSq) {
           enemy.takeDamage(aoeDamage, this.damageType);
         }
-      });
+      }
 
-      const explosion = this.scene.add.graphics();
-      explosion.fillStyle(0xffaa00, 0.4);
-      explosion.fillCircle(target.x, target.y, this.splashRadius);
-      explosion.setDepth(4);
+      const explosion = acquireFxImage(this.scene, "fx_circle", tx, ty, 4);
+      explosion
+        .setTint(0xffaa00)
+        .setAlpha(0.4)
+        .setScale(this.splashRadius / 30);
 
       this.scene.tweens.add({
         targets: explosion,
         alpha: 0,
         duration: 200,
-        onComplete: () => explosion.destroy(),
+        onComplete: () => releaseFxImage(this.scene, explosion),
       });
     }
 
@@ -1172,6 +1247,7 @@ this.towerImage = scene.add.image(
     ) {
       let currentTarget = target;
       let jumpsLeft = this.chainTargets - 1;
+      const maxDistSq = 200 * 200;
 
       target.takeDamage(this.chainDamage * buffMult, this.damageType);
 
@@ -1180,17 +1256,18 @@ this.towerImage = scene.add.image(
 
       while (jumpsLeft > 0) {
         let nextTarget: Enemy | null = null;
-        let minDist = 200;
+        let minDistSq = maxDistSq;
 
-        for (const enemy of enemies) {
+        for (let i = 0; i < enemies.length; i++) {
+          const enemy = enemies[i];
           if (enemy.isDead || hitEnemies.has(enemy)) continue;
 
           const dx = enemy.x - currentTarget.x;
           const dy = enemy.y - currentTarget.y;
-          const dist = Math.sqrt(dx * dx + dy * dy);
+          const distSq = dx * dx + dy * dy;
 
-          if (dist <= minDist) {
-            minDist = dist;
+          if (distSq <= minDistSq) {
+            minDistSq = distSq;
             nextTarget = enemy;
           }
         }
@@ -1200,27 +1277,37 @@ this.towerImage = scene.add.image(
         nextTarget.takeDamage(this.chainDamage * buffMult, this.damageType);
         hitEnemies.add(nextTarget);
 
-        const lightning = this.scene.add.graphics();
-        lightning.lineStyle(3, 0x00ffff, 1);
-        lightning.beginPath();
-        lightning.moveTo(currentTarget.x, currentTarget.y);
-
         const midX =
           (currentTarget.x + nextTarget.x) / 2 + Phaser.Math.Between(-15, 15);
         const midY =
           (currentTarget.y + nextTarget.y) / 2 + Phaser.Math.Between(-15, 15);
-        lightning.lineTo(midX, midY);
-        lightning.lineTo(nextTarget.x, nextTarget.y);
-
-        lightning.strokePath();
-        lightning.setDepth(16);
-
-        this.scene.tweens.add({
-          targets: lightning,
-          alpha: 0,
-          duration: 250,
-          onComplete: () => lightning.destroy(),
-        });
+        const segs: [number, number, number, number][] = [
+          [currentTarget.x, currentTarget.y, midX, midY],
+          [midX, midY, nextTarget.x, nextTarget.y],
+        ];
+        for (const [x1, y1, x2, y2] of segs) {
+          const sdx = x2 - x1;
+          const sdy = y2 - y1;
+          const len = Math.hypot(sdx, sdy);
+          if (len < 1) continue;
+          const seg = acquireFxImage(
+            this.scene,
+            "white_px",
+            (x1 + x2) / 2,
+            (y1 + y2) / 2,
+            16,
+          );
+          seg
+            .setTint(0x00ffff)
+            .setDisplaySize(len, 3)
+            .setRotation(Math.atan2(sdy, sdx));
+          this.scene.tweens.add({
+            targets: seg,
+            alpha: 0,
+            duration: 250,
+            onComplete: () => releaseFxImage(this.scene, seg),
+          });
+        }
 
         currentTarget = nextTarget;
         jumpsLeft--;
@@ -1265,17 +1352,6 @@ this.towerImage = scene.add.image(
         this.createSelfBuffVisual();
       } else {
         this.selfBuffVisual.setVisible(true);
-        if (!this.scene.tweens.isTweening(this.selfBuffVisual)) {
-          this.scene.tweens.add({
-            targets: this.selfBuffVisual,
-            scale: { from: 0.9, to: 1.12 },
-            alpha: { from: 0.65, to: 1.0 },
-            duration: 500,
-            yoyo: true,
-            repeat: -1,
-            ease: "Sine.easeInOut",
-          });
-        }
       }
 
       this.selfBuffTimer = this.scene.time.addEvent({
@@ -1304,17 +1380,19 @@ this.towerImage = scene.add.image(
       if (this.stunRadius > 0) {
         const centerX = this.stunAroundTower ? this.centerX : target.x;
         const centerY = this.stunAroundTower ? this.centerY : target.y;
+        const stunRSq = this.stunRadius * this.stunRadius;
 
-        enemies.forEach((enemy) => {
-          if (enemy.isDead) return;
+        for (let i = 0; i < enemies.length; i++) {
+          const enemy = enemies[i];
+          if (enemy.isDead) continue;
           const dx = enemy.x - centerX;
           const dy = enemy.y - centerY;
-          if (Math.sqrt(dx * dx + dy * dy) <= this.stunRadius) {
+          if (dx * dx + dy * dy <= stunRSq) {
             enemy.applyStun(this.stunDuration);
             if (extraStunDmg > 0)
               enemy.takeDamage(extraStunDmg, this.damageType);
           }
-        });
+        }
 
         // Специфичные визуалы по варианту башни
         if (this.level === 6 && this.variant === 8) {
@@ -1342,15 +1420,22 @@ this.towerImage = scene.add.image(
           );
         } else {
           // Fallback для остальных (на всякий случай)
-          const stunCircle = this.scene.add.graphics();
-          stunCircle.fillStyle(0xffff00, 0.4);
-          stunCircle.fillCircle(centerX, centerY, this.stunRadius);
-          stunCircle.setDepth(4);
+          const stunCircle = acquireFxImage(
+            this.scene,
+            "fx_circle",
+            centerX,
+            centerY,
+            4,
+          );
+          stunCircle
+            .setTint(0xffff00)
+            .setAlpha(0.4)
+            .setScale(this.stunRadius / 30);
           this.scene.tweens.add({
             targets: stunCircle,
             alpha: 0,
             duration: 300,
-            onComplete: () => stunCircle.destroy(),
+            onComplete: () => releaseFxImage(this.scene, stunCircle),
           });
         }
       } else {
@@ -1365,11 +1450,12 @@ this.towerImage = scene.add.image(
             target.y,
           );
         } else if (this.level === 6 && this.variant === 18) {
-          // Мировое древо — корни
-          (this.scene as any).enemyManager.spawnRootEntangle(
+          // Мировое древо — процедурные 3D-путы вокруг тела моба
+          target.applyRootEntangle(this.stunDuration);
+          (this.scene as any).enemyManager.spawnRootBurst(
             target.x,
-            target.y,
-            this.stunDuration,
+            target.y + target.getVisualOffsetY(),
+            target.getVisualScale(),
           );
         }
       }
@@ -1443,21 +1529,25 @@ this.towerImage = scene.add.image(
       this.randomTargetChance > 0 &&
       Phaser.Math.FloatBetween(0, 1) <= this.randomTargetChance
     ) {
-      let validTargets = enemies.filter((e) => !e.isDead);
+      const validTargets: Enemy[] = [];
+      const rangeSq = this.randomTargetRange * this.randomTargetRange;
 
-      if (this.randomTargetRange > 0) {
-        validTargets = validTargets.filter((e) => {
-          const dist = Math.sqrt(
-            (e.x - this.centerX) ** 2 + (e.y - this.centerY) ** 2,
-          );
-          return dist <= this.randomTargetRange;
-        });
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.isDead) continue;
+        if (this.randomTargetRange > 0) {
+          const dx = e.x - this.centerX;
+          const dy = e.y - this.centerY;
+          if (dx * dx + dy * dy > rangeSq) continue;
+        }
+        validTargets.push(e);
       }
 
       Phaser.Utils.Array.Shuffle(validTargets);
-      const selected = validTargets.slice(0, this.randomTargetCount);
+      const count = Math.min(this.randomTargetCount, validTargets.length);
 
-      selected.forEach((enemy) => {
+      for (let i = 0; i < count; i++) {
+        const enemy = validTargets[i];
         enemy.takeDamage(this.randomTargetDamage * buffMult, this.damageType);
 
         if (this.level === 6 && this.variant === 9) {
@@ -1465,37 +1555,39 @@ this.towerImage = scene.add.image(
           (this.scene as any).enemyManager.spawnBloodSplatter(enemy.x, enemy.y);
         }
 
-        // Старый «луч сверху» для остальных random-target башен
-        const beam = this.scene.add.graphics();
-        beam.lineStyle(3, 0xff0055, 0.9);
-        beam.beginPath();
-        beam.moveTo(enemy.x, enemy.y - 800);
-        beam.lineTo(enemy.x, enemy.y);
-        beam.strokePath();
-        beam.setDepth(15);
+        // Луч сверху (спрайт вместо Graphics)
+        const beam = acquireFxImage(
+          this.scene,
+          "white_px",
+          enemy.x,
+          enemy.y - 400,
+          15,
+        );
+        beam.setTint(0xff0055).setAlpha(0.9).setDisplaySize(3, 800);
         this.scene.tweens.add({
           targets: beam,
           alpha: 0,
           duration: 250,
-          onComplete: () => beam.destroy(),
+          onComplete: () => releaseFxImage(this.scene, beam),
         });
-      });
+      }
     }
 
     if (
       this.pulseChance > 0 &&
       Phaser.Math.FloatBetween(0, 1) <= this.pulseChance
     ) {
+      const pulseRSq = this.pulseRadius * this.pulseRadius;
       const doPulse = () => {
-        enemies.forEach((enemy) => {
-          if (enemy.isDead) return;
-          const dist = Math.sqrt(
-            (enemy.x - this.centerX) ** 2 + (enemy.y - this.centerY) ** 2,
-          );
-          if (dist <= this.pulseRadius) {
+        for (let i = 0; i < enemies.length; i++) {
+          const enemy = enemies[i];
+          if (enemy.isDead) continue;
+          const dx = enemy.x - this.centerX;
+          const dy = enemy.y - this.centerY;
+          if (dx * dx + dy * dy <= pulseRSq) {
             enemy.takeDamage(this.pulseDamage * buffMult, this.damageType);
           }
-        });
+        }
 
         if (this.level === 6 && this.variant === 4) {
           // Глыба льда — снежинки
@@ -1512,22 +1604,25 @@ this.towerImage = scene.add.image(
             this.pulseRadius,
           );
         } else {
-          // Fallback — старое кольцо
-          const pulseCircle = this.scene.add.graphics();
-          pulseCircle.lineStyle(
+          // Fallback — кольцо из атласа
+          const pulseCircle = acquireFxImage(
+            this.scene,
+            "fx_ring",
+            this.centerX,
+            this.centerY,
             4,
-            this.pulseCount > 1 ? 0x00ffff : 0xaa0000,
-            0.8,
           );
-          pulseCircle.setPosition(this.centerX, this.centerY);
-          pulseCircle.strokeCircle(0, 0, this.pulseRadius);
-          pulseCircle.setDepth(4);
+          const baseScale = this.pulseRadius / 28;
+          pulseCircle
+            .setTint(this.pulseCount > 1 ? 0x00ffff : 0xaa0000)
+            .setAlpha(0.8)
+            .setScale(baseScale);
           this.scene.tweens.add({
             targets: pulseCircle,
-            scale: 1.15,
+            scale: baseScale * 1.15,
             alpha: 0,
             duration: 450,
-            onComplete: () => pulseCircle.destroy(),
+            onComplete: () => releaseFxImage(this.scene, pulseCircle),
           });
         }
       };
@@ -1566,17 +1661,18 @@ this.towerImage = scene.add.image(
 
       while (bouncesLeft > 0) {
         let nextTarget: Enemy | null = null;
-        let minDist = 150;
+        let minDistSq = 150 * 150;
 
-        for (const enemy of enemies) {
+        for (let i = 0; i < enemies.length; i++) {
+          const enemy = enemies[i];
           if (enemy.isDead || hitEnemies.has(enemy)) continue;
 
           const dx = enemy.x - currentTarget.x;
           const dy = enemy.y - currentTarget.y;
-          const dist = Math.sqrt(dx * dx + dy * dy);
+          const distSq = dx * dx + dy * dy;
 
-          if (dist <= minDist) {
-            minDist = dist;
+          if (distSq <= minDistSq) {
+            minDistSq = distSq;
             nextTarget = enemy;
           }
         }
@@ -1594,17 +1690,14 @@ this.towerImage = scene.add.image(
         bouncesLeft--;
       }
 
-    const glaive = this.scene.add.graphics();
-    glaive.fillStyle(0xffe27a, 1);
-    glaive.fillCircle(0, 0, 6.5);
-    glaive.lineStyle(2.2, 0xffffff, 0.9);
-    glaive.strokeCircle(0, 0, 8);
-    glaive.lineStyle(1.6, 0xffb347, 0.95);
-    glaive.strokeCircle(0, 0, 4);
-    glaive.fillStyle(0xffffff, 0.9);
-    glaive.fillCircle(-2, -2, 1.8);
-    glaive.setDepth(16);
-    glaive.setPosition(this.centerX, this.centerY);
+    const glaive = acquireFxImage(
+      this.scene,
+      "fx_star",
+      this.centerX,
+      this.centerY,
+      16,
+    );
+    glaive.setTint(0xffe27a).setScale(1.25);
     this.scene.tweens.add({
       targets: glaive,
       angle: 360,
@@ -1614,8 +1707,7 @@ this.towerImage = scene.add.image(
 
     const playBounceAnimation = (step: number) => {
       if (step >= bouncePath.length) {
-        this.scene.tweens.killTweensOf(glaive);
-        glaive.destroy();
+        releaseFxImage(this.scene, glaive);
         return;
       }
         const nextPoint = bouncePath[step];
@@ -1637,18 +1729,14 @@ this.towerImage = scene.add.image(
         ease: "Quad.easeInOut",
         onComplete: () => {
           // Вспышка при отскоке.
-          const hit = this.scene.add.graphics({ x: destX, y: destY }).setDepth(17);
-          hit.lineStyle(2, 0xfff0a0, 0.9);
-          for (let k = 0; k < 4; k++) {
-            const a = (k / 4) * Math.PI * 2 + step;
-            hit.lineBetween(Math.cos(a) * 4, Math.sin(a) * 4, Math.cos(a) * 11, Math.sin(a) * 11);
-          }
+          const hit = acquireFxImage(this.scene, "fx_spark", destX, destY, 17);
+          hit.setTint(0xfff0a0);
           this.scene.tweens.add({
             targets: hit,
-            scale: 1.6,
+            scale: 1.8,
             alpha: 0,
             duration: 160,
-            onComplete: () => hit.destroy(),
+            onComplete: () => releaseFxImage(this.scene, hit),
           });
           if (step === 1) {
             applyHit();
@@ -1691,13 +1779,28 @@ this.towerImage = scene.add.image(
 
     if (!this.buffVisual) {
       this.buffVisual = this.scene.add
-        .text(this.centerX, this.centerY - this.cellSize / 2, "⚡", {
-          fontSize: "18px",
-        })
-        .setOrigin(0.5);
-      this.buffVisual.setDepth(20);
+        .image(
+          this.centerX,
+          this.centerY - this.cellSize / 2 - 4,
+          FX_ATLAS_KEY,
+          "owl_buff_icon",
+        )
+        .setDepth(20);
     } else {
       this.buffVisual.setVisible(true);
+    }
+
+    if (!this.owlRingVisual) {
+      this.owlRingVisual = this.scene.add
+        .image(
+          this.centerX,
+          this.centerY + this.cellSize * 0.24,
+          FX_ATLAS_KEY,
+          "owl_buff_ring",
+        )
+        .setDepth(4.9 + this.row);
+    } else {
+      this.owlRingVisual.setVisible(true);
     }
 
     const durationSec = this.level === 6 ? 16 : 30;
@@ -1707,20 +1810,22 @@ this.towerImage = scene.add.image(
       callback: () => {
         this.isOwlBuffed = false;
         if (this.buffVisual) this.buffVisual.setVisible(false);
+        if (this.owlRingVisual) this.owlRingVisual.setVisible(false);
       },
     });
   }
 
   public destroy() {
     this.attackPopStart = -1;
+    this.clickPopStart = -1;
     this.container.destroy();
     if (this.owlBuffTimer) this.owlBuffTimer.destroy();
     if (this.buffVisual) this.buffVisual.destroy();
+    if (this.owlRingVisual) this.owlRingVisual.destroy();
     if (this.selfBuffTimer) this.selfBuffTimer.destroy();
-    if (this.selfBuffVisual) {
-      this.scene.tweens.killTweensOf(this.selfBuffVisual);
-      this.selfBuffVisual.destroy();
-    }
+    if (this.selfBuffVisual) this.selfBuffVisual.destroy();
+    if (this.auraBuffVisual) this.auraBuffVisual.destroy();
+    if (this.nextAttackVisual) this.nextAttackVisual.destroy();
   }
 
   private getFarmColor(level: number): number {
@@ -1729,98 +1834,90 @@ this.towerImage = scene.add.image(
   }
 
   private drawAura(isSelected: boolean) {
-    this.auraGraphic.clear();
-
-    const color = this.getFarmColor(this.level);
-    const glowX = this.cellSize / 2;
-    const glowY = this.cellSize - 10;
-
-    if (isSelected) {
-      // ВЫДЕЛЕННОЕ СОСТОЯНИЕ (Ярче и чуть шире)
-      this.auraGraphic.fillStyle(color, 0.95); // Плотный центр
-      this.auraGraphic.fillEllipse(
-        glowX,
-        glowY,
-        this.cellSize * 0.8,
-        this.cellSize * 0.3,
-      );
-
-      this.auraGraphic.fillStyle(color, 0.8); // Мягкий край
-      this.auraGraphic.fillEllipse(
-        glowX,
-        glowY,
-        this.cellSize * 1.1,
-        this.cellSize * 0.3,
-      );
-
-      this.auraGraphic.lineStyle(2, 0xffff00, 1);
-      // Рисуем обводку того же размера, что и плотный центр:
-      this.auraGraphic.strokeEllipse(
-        glowX,
-        glowY,
-        this.cellSize * 1,
-        this.cellSize * 0.3,
-      );
-    } else {
-      // ОБЫЧНОЕ СОСТОЯНИЕ (Спокойное свечение)
-      this.auraGraphic.fillStyle(color, 0.75); // Плотный центр
-      this.auraGraphic.fillEllipse(
-        glowX,
-        glowY,
-        this.cellSize * 0.6,
-        this.cellSize * 0.3,
-      );
-
-      this.auraGraphic.fillStyle(color, 0.55); // Мягкий край
-      this.auraGraphic.fillEllipse(
-        glowX,
-        glowY,
-        this.cellSize * 1.1,
-        this.cellSize * 0.3,
-      );
-    }
+    const frame = `tower_aura_${isSelected ? 1 : 0}_${(this.level - 1) % 6}`;
+    this.auraImage.setFrame(frame);
   }
 
   private createSelfBuffVisual() {
     const cx = this.centerX;
-    const cy = this.centerY;
-    const auraY = cy - 5;
-    const rx = this.cellSize * 0.75;
-    const ry = this.cellSize * 0.9;
+    const auraY = this.centerY - 5;
 
-    this.selfBuffVisual = this.scene.add.graphics({ x: cx, y: auraY });
-    this.selfBuffVisual.setDepth(6 + this.row);
+    this.selfBuffVisual = this.scene.add
+      .image(cx, auraY, FX_ATLAS_KEY, "self_buff_aura")
+      .setDepth(6 + this.row);
+  }
 
-    this.selfBuffVisual.fillStyle(0xcc88ff, 0.12);
-    this.selfBuffVisual.fillEllipse(0, 0, rx * 2, ry * 2);
+  private updateStateAnimations(time: number) {
+    const t = time * 0.001;
 
-    this.selfBuffVisual.fillStyle(0xaa66ff, 0.22);
-    this.selfBuffVisual.fillEllipse(0, 0, rx * 1.4, ry * 1.4);
-
-    this.selfBuffVisual.fillStyle(0xddbbff, 0.28);
-    this.selfBuffVisual.fillEllipse(0, 0, rx * 0.9, ry * 0.9);
-
-    this.selfBuffVisual.lineStyle(2, 0xeeddff, 0.7);
-    this.selfBuffVisual.strokeEllipse(0, 0, rx * 1.7, ry * 1.7);
-
-    for (let i = 0; i < 8; i++) {
-      const angle = (i / 8) * Math.PI * 2;
-      const px = Math.cos(angle) * rx * 0.75;
-      const py = Math.sin(angle) * ry * 0.75;
-      this.selfBuffVisual.fillStyle(0xffffff, 0.7);
-      this.selfBuffVisual.fillCircle(px, py, 1.5);
+    // 1. Бафф Совы (+25% скорости атаки): плавающая эмблема + золотое кольцо ускорения
+    if (this.isOwlBuffed) {
+      if (this.buffVisual) {
+        const baseY = this.centerY - this.cellSize / 2 - 4;
+        const bob = Math.sin(t * 5.2 + this.col) * 4;
+        const pulse = 1 + Math.sin(t * 7 + this.row) * 0.14;
+        this.buffVisual.setPosition(this.centerX, baseY + bob).setScale(pulse);
+      }
+      if (this.owlRingVisual) {
+        const s = 0.94 + Math.sin(t * 4.8) * 0.09;
+        this.owlRingVisual
+          .setScale(s)
+          .setAlpha(0.75 + Math.sin(t * 4.8) * 0.2);
+      }
     }
 
-    this.scene.tweens.add({
-      targets: this.selfBuffVisual,
-      scaleX: { from: 0.92, to: 1.1 },
-      scaleY: { from: 0.92, to: 1.1 },
-      alpha: { from: 0.65, to: 1.0 },
-      duration: 500,
-      yoyo: true,
-      repeat: -1,
-      ease: "Sine.easeInOut",
-    });
+    // 2. Самобафф скорости: вращающаяся и пульсирующая фиолетовая аура
+    if (this.isSelfBuffed && this.selfBuffVisual) {
+      const s = 0.95 + Math.sin(t * 6.5) * 0.12;
+      this.selfBuffVisual
+        .setScale(s)
+        .setRotation(t * 1.4)
+        .setAlpha(0.78 + Math.sin(t * 6.5) * 0.2);
+    }
+
+    // 3. Заряд усиленной следующей атаки: оранжево-золотое кольцо вокруг башни
+    if (this.hasNextAttackBuff) {
+      if (!this.nextAttackVisual) {
+        this.nextAttackVisual = this.scene.add
+          .image(
+            this.centerX,
+            this.centerY - 6,
+            FX_ATLAS_KEY,
+            "next_attack_aura",
+          )
+          .setDepth(5.9 + this.row);
+      }
+      const s = 0.92 + Math.sin(t * 7.2) * 0.1;
+      this.nextAttackVisual
+        .setVisible(true)
+        .setScale(s)
+        .setRotation(-t * 2.1)
+        .setAlpha(0.82 + Math.sin(t * 7.2) * 0.18);
+    } else if (this.nextAttackVisual?.visible) {
+      this.nextAttackVisual.setVisible(false);
+    }
+
+    // 4. Союзная аура ускорения: бирюзовое пульсирующее кольцо под башней
+    const isAuraBuffed = this.currentFireRate < this.baseFireRate;
+    if (isAuraBuffed) {
+      if (!this.auraBuffVisual) {
+        this.auraBuffVisual = this.scene.add
+          .image(
+            this.centerX,
+            this.centerY + this.cellSize * 0.22,
+            FX_ATLAS_KEY,
+            "ally_buff_aura",
+          )
+          .setDepth(4.85 + this.row);
+      }
+      const s = 0.95 + Math.sin(t * 4.2 + this.col) * 0.08;
+      this.auraBuffVisual
+        .setVisible(true)
+        .setScale(s)
+        .setAlpha(0.7 + Math.sin(t * 4.2 + this.col) * 0.22);
+    } else if (this.auraBuffVisual?.visible) {
+      this.auraBuffVisual.setVisible(false);
+    }
   }
 
   public setSelected(isSelected: boolean) {

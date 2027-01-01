@@ -2,11 +2,13 @@ import * as Phaser from "phaser";
 import type { MainScene } from "../main";
 import type { Difficulty } from "../meta";
 import { SaveSystem } from "../saveSystem";
+import { attachTooltipWithAction, hideTooltip } from "../tooltip";
 
 export class MainMenu {
   private scene: MainScene;
   private container!: Phaser.GameObjects.Container;
   private difficultyMenuContainer!: Phaser.GameObjects.Container;
+  private isMadnessMode: boolean = false;
 
   constructor(scene: MainScene) {
     this.scene = scene;
@@ -19,6 +21,7 @@ export class MainMenu {
   }
 
   public closeDifficultyMenu() {
+    hideTooltip();
     this.difficultyMenuContainer.setVisible(false);
     this.container.setVisible(true);
   }
@@ -450,7 +453,7 @@ export class MainMenu {
       },
     ];
 
-    let startY = 230;
+    let startY = 212;
     difficulties.forEach((diff) => {
       const btn = this.createButton(
         this.scene.scale.width / 2,
@@ -458,23 +461,95 @@ export class MainMenu {
         "lightButtonClear2",
         diff.name,
         320,
-        70,
+        58,
         "20px",
         diff.color,
         () => {
+          hideTooltip();
           this.difficultyMenuContainer.setVisible(false);
-          this.scene.startGame(diff.id, diff.mult, diff.gold);
+          this.scene.startGame(
+            diff.id,
+            diff.mult,
+            diff.gold,
+            this.isMadnessMode,
+          );
         },
       );
 
       this.difficultyMenuContainer.add(btn);
-      startY += 75;
+      startY += 63;
     });
+
+    // Чекбокс режима "Безумие"
+    const madnessY = startY + 20;
+    const centerX = this.scene.scale.width / 2;
+
+    const checkBg = this.scene.add
+      .image(-48, 0, "ui_v2", "squareWoodButtonClear")
+      .setDisplaySize(34, 34);
+
+    const checkMark = this.scene.add
+      .text(-48, -1, "✓", {
+        fontSize: "24px",
+        color: "#ff4444",
+        fontStyle: "bold",
+        stroke: "#000000",
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setVisible(this.isMadnessMode);
+
+    const madnessTitle = this.scene.add
+      .text(-22, 0, "Безумие", {
+        fontSize: "22px",
+        color: this.isMadnessMode ? "#ff6655" : "#ffe0b2",
+        fontStyle: "bold",
+        stroke: "#000000",
+        strokeThickness: 4,
+      })
+      .setOrigin(0, 0.5);
+
+    const toggleMadness = () => {
+      this.isMadnessMode = !this.isMadnessMode;
+      checkMark.setVisible(this.isMadnessMode);
+      madnessTitle.setColor(this.isMadnessMode ? "#ff6655" : "#ffe0b2");
+    };
+
+    const madnessTooltipText =
+      "РЕЖИМ «БЕЗУМИЕ»\n" +
+      "• Божественная кара (с 4-й волны, кд 1 волна):\n" +
+      "  шанс 6% (+6% за каждую волну без кары, до 65%)\n" +
+      "  Молния бьёт в случайную башню: −1 уровень,\n" +
+      "  а башня 1 ур. уничтожается (если не единственная).\n" +
+      "• Золото за убийство мобов и боссов: +25%.\n" +
+      "• Зачёт победы: x3 до «Сложно» вкл., x2 на «Кошмар»+.";
+
+    const madnessHitZone = this.scene.add
+      .zone(10, 0, 200, 44)
+      .setInteractive({ useHandCursor: true })
+      .on("pointerover", () => checkBg.setTint(0xdddddd))
+      .on("pointerout", () => checkBg.clearTint());
+
+    attachTooltipWithAction(
+      this.scene,
+      madnessHitZone,
+      madnessTooltipText,
+      toggleMadness,
+      { position: "above-target" },
+    );
+
+    const madnessRow = this.scene.add.container(centerX, madnessY, [
+      madnessHitZone,
+      checkBg,
+      checkMark,
+      madnessTitle,
+    ]);
+    this.difficultyMenuContainer.add(madnessRow);
 
     // Кнопка НАЗАД (используем красную кнопку с крестиком или обычную)
     const btnBack = this.createButton(
-      this.scene.scale.width / 2,
-      startY + 10,
+      centerX,
+      madnessY + 58,
       "redButton",
       "НАЗАД",
       200,
@@ -482,6 +557,7 @@ export class MainMenu {
       "22px",
       "#ffffff",
       () => {
+        hideTooltip();
         this.difficultyMenuContainer.setVisible(false);
         this.container.setVisible(true);
       },
@@ -498,6 +574,7 @@ export class MainMenu {
   public setVisible(visible: boolean) {
     this.container.setVisible(visible);
     if (!visible) {
+      hideTooltip();
       this.difficultyMenuContainer.setVisible(false);
     }
   }

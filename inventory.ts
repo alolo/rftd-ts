@@ -29,9 +29,12 @@ const ITEM_ICON_FRAMES: Record<string, string> = {
 };
 
 export class Inventory {
-  public readonly WIDTH = 512;
-  public readonly HEIGHT = 256;
-  private readonly SLOT_ICON_SIZE = 38;
+  private readonly UI_SCALE = 1.3;
+  public readonly WIDTH = Math.round(512 * 1.3);
+  public readonly HEIGHT = Math.round(256 * 1.3);
+  private readonly SLOT_ICON_SIZE = Math.round(38 * 1.3);
+  // Индивидуальное смещение иконки для изогнутого заголовка "Инвентарь"
+  private readonly TITLE_ICON_OFFSET = { x: 2, y: -9 };
 
   private scene: Phaser.Scene;
   private economy: EconomyManager;
@@ -75,13 +78,14 @@ export class Inventory {
     const height = this.HEIGHT;
     const x = this.scene.scale.width / 2;
     const y = this.scene.scale.height - height / 2 - 20;
-    const SELL_BTN_Y = 40;
+    const SELL_BTN_Y = Math.round(40 * this.UI_SCALE);
 
     this.container = this.scene.add
       .container(x, y)
       .setDepth(200)
       .setVisible(false);
 
+    const bgCorner = Math.round(40 * this.UI_SCALE);
     const bg = this.scene.add.nineslice(
       0,
       0,
@@ -89,10 +93,10 @@ export class Inventory {
       "woodButtonClear",
       width,
       height,
-      40,
-      40,
-      40,
-      40,
+      bgCorner,
+      bgCorner,
+      bgCorner,
+      bgCorner,
     );
 
     const hitZone = this.scene.add
@@ -112,50 +116,60 @@ export class Inventory {
 
     this.container.add([bg, hitZone]);
 
-    // Баннер-заголовок (как в магазине)
+    // Баннер-заголовок (+30%)
     const banner = this.scene.add.image(
       0,
-      -height / 2 + 5,
+      -height / 2 + Math.round(5 * this.UI_SCALE),
       "ui_v2",
       "greenBanner1",
     );
-    banner.setScale(0.45);
+    banner.setScale(0.45 * this.UI_SCALE);
     this.container.add(banner);
 
-    // Группа заголовка: иконка сумки + текст
-    const titleGroup = this.scene.add.container(0, -height / 2 + 9);
+    // Группа заголовка: иконка сумки + текст (+30%)
+    const titleGroup = this.scene.add.container(
+      0,
+      -height / 2 + Math.round(9 * this.UI_SCALE),
+    );
 
+    const bagIconSize = Math.round(26 * this.UI_SCALE);
     const bagIcon = this.scene.add
       .image(0, 0, "icon", "bag")
-      .setDisplaySize(26, 26);
+      .setDisplaySize(bagIconSize, bagIconSize);
 
     const titleText = createCurvedTitle(
       this.scene,
       0,
       0,
       "ИНВЕНТАРЬ",
-      800,
+      Math.round(800 * this.UI_SCALE),
       0.2,
       false,
-      "18px",
+      `${Math.round(18 * this.UI_SCALE)}px`,
       "#ffffff",
       "#1f3d1f",
-      4,
+      5,
     );
 
-    const gap = 8;
+    const gap = Math.round(8 * this.UI_SCALE);
     const iconW = bagIcon.displayWidth;
     const titleBounds = titleText.getBounds();
-    bagIcon.setX(titleBounds.left - gap - iconW / 2 + 4);
+    bagIcon.setPosition(
+      titleBounds.left - gap - iconW / 2 + this.TITLE_ICON_OFFSET.x,
+      this.TITLE_ICON_OFFSET.y,
+    );
 
     titleGroup.add([bagIcon, titleText]);
     this.container.add(titleGroup);
 
     const cols = 4;
-    const spacingX = 100;
-    const spacingY = 70;
-    const startX = -150;
-    const startY = -58;
+    const spacingX = Math.round(100 * this.UI_SCALE);
+    const spacingY = Math.round(70 * this.UI_SCALE);
+    const startX = Math.round(-150 * this.UI_SCALE);
+    const startY = Math.round(-58 * this.UI_SCALE);
+    const cellSize = Math.round(48 * this.UI_SCALE);
+    const halfCell = cellSize / 2;
+    const frameSize = Math.round(50 * this.UI_SCALE);
 
     const allSlotBg = this.scene.add.graphics();
     const slotFrames: Phaser.GameObjects.Image[] = [];
@@ -170,13 +184,13 @@ export class Inventory {
       const slotY = startY + row * spacingY;
 
       allSlotBg.fillStyle(0x444444, 1);
-      allSlotBg.fillRect(slotX - 24, slotY - 24, 48, 48);
+      allSlotBg.fillRect(slotX - halfCell, slotY - halfCell, cellSize, cellSize);
       allSlotBg.lineStyle(2, 0x777777);
-      allSlotBg.strokeRect(slotX - 24, slotY - 24, 48, 48);
+      allSlotBg.strokeRect(slotX - halfCell, slotY - halfCell, cellSize, cellSize);
 
       const slotFrame = this.scene.add
         .image(slotX, slotY, "ui_v2", "squareButtonWoodWithoutBg")
-        .setDisplaySize(50, 50);
+        .setDisplaySize(frameSize, frameSize);
       slotFrames.push(slotFrame);
 
       const icon = this.scene.add
@@ -187,8 +201,8 @@ export class Inventory {
       icons.push(icon);
 
       const countText = this.scene.add
-        .text(slotX + 24, slotY + 24, "", {
-          fontSize: "16px",
+        .text(slotX + halfCell, slotY + halfCell, "", {
+          fontSize: `${Math.round(16 * this.UI_SCALE)}px`,
           color: "#ffffff",
           fontStyle: "bold",
           stroke: "#000000",
@@ -198,7 +212,7 @@ export class Inventory {
       countTexts.push(countText);
 
       const slotZone = this.scene.add
-        .zone(slotX, slotY, 48, 48)
+        .zone(slotX, slotY, cellSize, cellSize)
         .setInteractive({ useHandCursor: true });
       zones.push(slotZone);
 
@@ -260,39 +274,53 @@ export class Inventory {
       .setVisible(false)
       .setDepth(10);
 
-    // Фон — nineslice woodButtonClear
+    // Фон — nineslice woodButtonClear (+30%)
+    const sellW = Math.round(340 * this.UI_SCALE);
+    const sellH = Math.round(170 * this.UI_SCALE);
+    const sellCorner = Math.round(40 * this.UI_SCALE);
     const sellBg = this.scene.add.nineslice(
       0,
       0,
       "ui_v2",
       "woodButtonClear",
-      340,
-      170,
-      40,
-      40,
-      40,
-      40,
+      sellW,
+      sellH,
+      sellCorner,
+      sellCorner,
+      sellCorner,
+      sellCorner,
     );
 
-    // Иконка продаваемого предмета
+    // Иконка продаваемого предмета (+30%)
+    const sellIconSize = Math.round(48 * this.UI_SCALE);
     this.sellIcon = this.scene.add
-      .image(-100, -45, "icon", "potato")
-      .setDisplaySize(48, 48);
+      .image(
+        Math.round(-100 * this.UI_SCALE),
+        Math.round(-45 * this.UI_SCALE),
+        "icon",
+        "potato",
+      )
+      .setDisplaySize(sellIconSize, sellIconSize);
 
-    // Текст (слева-верх от кнопок)
+    // Текст (слева-верх от кнопок) (+30%)
     this.sellText = this.scene.add
-      .text(-60, -45, "Продать все?\n...", {
-        fontSize: "16px",
-        color: "#fff5e0",
-        align: "left",
-        fontStyle: "bold",
-        stroke: "#000000",
-        strokeThickness: 3,
-        lineSpacing: 4,
-      })
+      .text(
+        Math.round(-60 * this.UI_SCALE),
+        Math.round(-45 * this.UI_SCALE),
+        "Продать все?\n...",
+        {
+          fontSize: `${Math.round(16 * this.UI_SCALE)}px`,
+          color: "#fff5e0",
+          align: "left",
+          fontStyle: "bold",
+          stroke: "#000000",
+          strokeThickness: 3,
+          lineSpacing: 5,
+        },
+      )
       .setOrigin(0, 0.5);
 
-    // Хелпер для кнопок (nineslice buttonPanelLight)
+    // Хелпер для кнопок (+30%)
     const makeSellBtn = (
       x: number,
       text: string,
@@ -301,10 +329,13 @@ export class Inventory {
     ) => {
       const img = this.scene.add
         .image(0, 0, "ui_v2", "buttonPanelLightMini")
-        .setDisplaySize(130, 46);
+        .setDisplaySize(
+          Math.round(130 * this.UI_SCALE),
+          Math.round(46 * this.UI_SCALE),
+        );
       const label = this.scene.add
         .text(0, 0, text, {
-          fontSize: "16px",
+          fontSize: `${Math.round(16 * this.UI_SCALE)}px`,
           color,
           fontStyle: "bold",
           stroke: "#000000",
@@ -334,16 +365,22 @@ export class Inventory {
       return btn;
     };
 
-    const btnYes = makeSellBtn(-80, "ДА [1]", "#4c9c4cff", () =>
-      this.handleKeyOne(),
+    const btnYes = makeSellBtn(
+      Math.round(-80 * this.UI_SCALE),
+      "ДА [1]",
+      "#4c9c4cff",
+      () => this.handleKeyOne(),
     );
-    const btnNo = makeSellBtn(80, "НЕТ [2]", "#b92b2bff", () =>
-      this.handleKeyTwo(),
+    const btnNo = makeSellBtn(
+      Math.round(80 * this.UI_SCALE),
+      "НЕТ [2]",
+      "#b92b2bff",
+      () => this.handleKeyTwo(),
     );
 
     // Блокер — добавлен ДО кнопок, чтобы не перекрывать клики
     const sellBlocker = this.scene.add
-      .zone(0, 0, 340, 170)
+      .zone(0, 0, sellW, sellH)
       .setInteractive()
       .on(
         "pointerdown",
@@ -483,6 +520,7 @@ export class Inventory {
   }
 
   public hide() {
+    if (!this.container.visible) return;
     this.cancelSell();
     this.container.setVisible(false);
   }

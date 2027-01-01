@@ -19,9 +19,6 @@ html {
 }
 
 canvas {
-  box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;

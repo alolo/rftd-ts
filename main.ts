@@ -37,6 +37,8 @@ import { NotificationUI } from "./ui/NotificationUI";
 import { registerSceneEvents } from "./managers/sceneEvents";
 import { createRadialMenu } from "./managers/radialMenuSetup";
 import { initializePlayer } from "./managers/playerInit";
+import { initFxAtlas } from "./fxAtlas";
+import { bakeTowerAttacksToAtlas } from "./towerAttacks";
 import { SystemBars } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 
@@ -84,6 +86,8 @@ export class MainScene extends Phaser.Scene {
 
   // Таймеры
   private lastUIUpdateTime: number = 0;
+  private lastPassiveAchTime: number = 0;
+  private marketRefreshElapsedMs: number = 0;
 
   // UI Элементы
   public mainMenu!: MainMenu;
@@ -170,6 +174,7 @@ export class MainScene extends Phaser.Scene {
 
   public difficultyMultiplier: number = 1.0;
   public currentDifficultyLevel: Difficulty = "easy";
+  public isMadnessMode: boolean = false;
 
   public profileMenu!: ProfileMenuUI;
   public achievementsMenu!: AchievementsMenuUI;
@@ -179,7 +184,7 @@ export class MainScene extends Phaser.Scene {
   public inputMenu!: InputMenuUI;
   public confirmDialog!: ConfirmDialog;
   public waveController!: WaveController;
-  public pathMaskSource!: Phaser.GameObjects.Graphics;
+  public pathLookup: Set<number> = new Set();
   private hotkeys!: HotkeysManager;
 
   public get isTyping(): boolean {
@@ -276,7 +281,10 @@ export class MainScene extends Phaser.Scene {
         break;
       case "pause":
         this.isPaused = true;
-        this.pauseMenu.updateDifficultyText(this.currentDifficultyLevel);
+        this.pauseMenu.updateDifficultyText(
+          this.currentDifficultyLevel,
+          this.isMadnessMode,
+        );
         this.pauseMenu.setVisible(true);
         this.time.paused = true;
         this.anims.pauseAll();
@@ -338,6 +346,7 @@ export class MainScene extends Phaser.Scene {
     this.achievements = new AchievementSystem(this);
     this.economy.reset();
     this.difficultyMultiplier = 1.0;
+    this.isMadnessMode = false;
     this.playerLives = 20;
     this.isGameOver = false;
     this.isPaused = false;
@@ -346,6 +355,7 @@ export class MainScene extends Phaser.Scene {
     Enemy.resetUsedVariants();
     this.gameSpeed = 1;
     this.gameTime = 0;
+    this.marketRefreshElapsedMs = 0;
   }
 
   public canUseHotkeys(): boolean {
@@ -388,6 +398,7 @@ export class MainScene extends Phaser.Scene {
   create() {
     (window as any).mainScene = this; // чит для консоли на башни
     this.setupStatusBar();
+    initFxAtlas(this, bakeTowerAttacksToAtlas);
     registerMobTextures(this);
     drawVolumetricMap(
       this,
@@ -398,17 +409,13 @@ export class MainScene extends Phaser.Scene {
     );
     this.pond = createPond(this, this.CELL_SIZE);
 
-    const maskShape = this.make.graphics({ x: 0, y: 0 });
-    maskShape.fillStyle(0xffffff, 1);
-    for (const cell of BLOCKED_CELLS) {
-      maskShape.fillRect(
-        cell.col * this.CELL_SIZE,
-        cell.row * this.CELL_SIZE,
-        this.CELL_SIZE,
-        this.CELL_SIZE,
-      );
+    this.pathLookup.clear();
+    for (const p of this.enemyPath) {
+      this.pathLookup.add(Math.floor(p.row) * 100 + Math.floor(p.col));
     }
-    this.pathMaskSource = maskShape;
+    for (const cell of this.blockedCells) {
+      this.pathLookup.add(cell.row * 100 + cell.col);
+    }
 
     this.rangeCircle = this.add.graphics().setDepth(4).setVisible(false);
     this.abilityRangeCircle = this.add.graphics().setDepth(4).setVisible(false);
@@ -482,11 +489,7 @@ export class MainScene extends Phaser.Scene {
   }
 
   public isPath(col: number, row: number): boolean {
-    const onPath = this.enemyPath.some((p) => p.col === col && p.row === row);
-    const isBlocked = this.blockedCells.some(
-      (p) => p.col === col && p.row === row,
-    );
-    return onPath || isBlocked;
+    return this.pathLookup.has(row * 100 + col);
   }
 
   public showInputMenu(
@@ -503,6 +506,7 @@ export class MainScene extends Phaser.Scene {
     diffId: Difficulty,
     multiplier: number,
     startGold: number = 500,
+    isMadness: boolean = false,
   ) {
     this.inventory.reset();
     const startingTickets: Record<string, number> = {
@@ -517,13 +521,18 @@ export class MainScene extends Phaser.Scene {
     this.inventory.addItem("ticket", startingTickets[diffId] || 5);
     this.currentDifficultyLevel = diffId;
     this.difficultyMultiplier = multiplier;
+    this.isMadnessMode = isMadness;
 
+    this.economy.resetMadnessGoldAccumulator();
     this.economy.gold = startGold;
     this.goldText.setText(`: ${this.economy.gold}`);
     this.achievements.resetSession();
     this.waveManager.startNewGame();
     this.waveController.startPrepPhase(this.waveManager.currentWave.prepTime);
 
+    this.marketRefreshElapsedMs = 0;
+    this.topBar?.updateMarketTimer(30000);
+    this.economy.rollMarketFluctuations();
     this.updateMarketUI();
     this.setGameSpeed(1);
 
@@ -746,12 +755,26 @@ export class MainScene extends Phaser.Scene {
     this.enemyManager.update(this.gameTime, scaledDelta);
     this.builder.updateTowers(this.gameTime);
 
-    this.waveController.update();
+    this.waveController.update(scaledDelta);
 
     if (time - this.lastUIUpdateTime > 150) {
       this.lastUIUpdateTime = time;
       this.updateSideMenuRealtime();
+    }
+    if (time - this.lastPassiveAchTime > 1000) {
+      this.lastPassiveAchTime = time;
       this.achievements.checkPassiveConditions();
+    }
+
+    if (this.waveManager.state !== "menu") {
+      this.marketRefreshElapsedMs += scaledDelta;
+      if (this.marketRefreshElapsedMs >= 30000) {
+        this.marketRefreshElapsedMs = 0;
+        this.economy.rollMarketFluctuations();
+        this.updateMarketUI();
+        this.autoShowMarketPrices();
+      }
+      this.topBar?.updateMarketTimer(30000 - this.marketRefreshElapsedMs);
     }
   }
 
@@ -808,6 +831,7 @@ export class MainScene extends Phaser.Scene {
   public setGameSpeed(speed: number) {
     this.gameSpeed = speed;
     this.time.timeScale = speed;
+    this.tweens.timeScale = speed;
     this.anims.globalTimeScale = speed;
     this.topBar?.setGameSpeed(speed);
   }
@@ -839,10 +863,16 @@ const config: Phaser.Types.Core.GameConfig = {
   scene: MainScene,
   roundPixels: true,
   antialias: true,
-  antialiasGL: true,
+  antialiasGL: false,
   disableContextMenu: true,
+  fps: {
+    smoothStep: false,
+  },
   render: {
     powerPreference: "high-performance",
+    autoMobileTextures: false,
+    antialiasGL: false,
+    roundPixels: true,
   },
   scale: {
     mode: Phaser.Scale.FIT,

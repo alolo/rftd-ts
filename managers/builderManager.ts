@@ -115,6 +115,7 @@ export class BuilderManager {
     row: number,
     level: number,
     specificVariant?: number,
+    suppressAchievementCheck: boolean = false,
   ) {
     const maxVariants = level === 6 ? 21 : 7;
     const variant = specificVariant || Phaser.Math.Between(1, maxVariants);
@@ -130,25 +131,27 @@ export class BuilderManager {
     this.grid[row][col] = newTower;
     this.activeTowers.push(newTower);
 
-    const towerStr = `${level}-${variant}`;
-    if (this.scene.achievements.lastBuiltTowerStr === towerStr) {
-      this.scene.achievements.consecutiveSameTowers++;
-      if (this.scene.achievements.consecutiveSameTowers >= 4) {
-        this.scene.achievements.unlock("lucky_one");
+    if (!suppressAchievementCheck) {
+      const towerStr = `${level}-${variant}`;
+      if (this.scene.achievements.lastBuiltTowerStr === towerStr) {
+        this.scene.achievements.consecutiveSameTowers++;
+        if (this.scene.achievements.consecutiveSameTowers >= 4) {
+          this.scene.achievements.unlock("lucky_one");
+        }
+      } else {
+        this.scene.achievements.lastBuiltTowerStr = towerStr;
+        this.scene.achievements.consecutiveSameTowers = 1;
       }
-    } else {
-      this.scene.achievements.lastBuiltTowerStr = towerStr;
-      this.scene.achievements.consecutiveSameTowers = 1;
-    }
 
-    const currentWave = this.scene.waveManager.currentWaveIndex + 1;
+      const currentWave = this.scene.waveManager.currentWaveIndex + 1;
 
-    if (level === 5 && currentWave <= 12) {
-      this.scene.achievements.unlock("speedshooter");
-    }
+      if (level === 5 && currentWave <= 12) {
+        this.scene.achievements.unlock("speedshooter");
+      }
 
-    if (level === 6 && currentWave <= 15) {
-      this.scene.achievements.unlock("first_place");
+      if (level === 6 && currentWave <= 15) {
+        this.scene.achievements.unlock("first_place");
+      }
     }
 
     this.updateAllAuras();
@@ -218,6 +221,47 @@ export class BuilderManager {
         this.scene.showNotification("Нет купонов замены!");
       }
     }
+  }
+
+  /**
+   * «Божественная кара» (режим Безумие): удар молнии по случайной башне,
+   * понижает её уровень на 1 (или уничтожает на 1-м уровне).
+   */
+  public applyDivineRetribution(): boolean {
+    if (this.activeTowers.length === 0) return false;
+
+    const candidates =
+      this.activeTowers.length === 1 && this.activeTowers[0].level <= 1
+        ? []
+        : this.activeTowers;
+    if (candidates.length === 0) return false;
+
+    const target = Phaser.Utils.Array.GetRandom(candidates);
+    const { col, row, level, towerName, centerX, centerY } = target;
+
+    this.scene.enemyManager.spawnDivineRetributionStrike(centerX, centerY);
+    this.scene.interaction.handleTowerMutated(col, row);
+
+    if (level <= 1) {
+      this.removeTower(col, row);
+      this.scene.showNotification(
+        `⚡ Божественная кара: ${towerName} (1 ур.) уничтожена!`,
+        "#8e0000",
+      );
+    } else {
+      const newLevel = level - 1;
+      this.removeTower(col, row);
+      this.buildTower(col, row, newLevel, undefined, true);
+      const downgraded = this.grid[row][col];
+      const newName =
+        downgraded instanceof Tower ? downgraded.towerName : `башня`;
+      this.scene.showNotification(
+        `⚡ Божественная кара: ${towerName} (${level} ур.) → ${newName} (${newLevel} ур.)!`,
+        "#8e0000",
+      );
+    }
+
+    return true;
   }
 
   public updateAllAuras() {

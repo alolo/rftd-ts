@@ -15,8 +15,8 @@ export class MetaProgress {
 
   constructor() {}
 
-  public addWin(diff: Difficulty) {
-    this.completions[diff]++;
+  public addWin(diff: Difficulty, count: number = 1) {
+    this.completions[diff] += Math.max(1, count);
     this.checkNewTitles();
 
     const newCode = SaveSystem.generateCode(

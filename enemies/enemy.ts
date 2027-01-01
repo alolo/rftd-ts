@@ -10,6 +10,7 @@ export class Enemy {
   public readonly variantId: number;
   public readonly studioMobId: number;
   public readonly enemyType: string;
+  public readonly spawnWave: number;
   public isDead: boolean = false;
   public hp: number;
   public maxHp: number;
@@ -39,6 +40,7 @@ export class Enemy {
 
   private scene: Phaser.Scene;
   private container!: Phaser.GameObjects.Container;
+  private hpContainer!: Phaser.GameObjects.Container;
   private path: { col: number; row: number }[];
 
   public pathIndex: number = 0;
@@ -47,6 +49,12 @@ export class Enemy {
   }
   public get y(): number {
     return this.container ? this.container.y : 0;
+  }
+  public getVisualOffsetY(): number {
+    return this.renderer ? this.renderer.yShift : 0;
+  }
+  public getVisualScale(): number {
+    return this.renderer ? this.renderer.scale : 1;
   }
 
   private static readonly RESISTANCE_MATRIX: Record<
@@ -155,6 +163,7 @@ export class Enemy {
   }
 
   private onReachEnd: (enemy: Enemy) => void;
+  private onKilled?: (enemy: Enemy, x: number, y: number) => void;
   private cellSize: number;
 
   constructor(
@@ -165,13 +174,17 @@ export class Enemy {
     variantId: number,
     hpMultiplier: number,
     onReachEnd: (enemy: Enemy) => void,
+    spawnWave: number = 1,
+    onKilled?: (enemy: Enemy, x: number, y: number) => void,
   ) {
     this.scene = scene;
     this.path = path;
     this.onReachEnd = onReachEnd;
+    this.onKilled = onKilled;
     this.cellSize = cellSize;
     this.enemyType = enemyType;
     this.variantId = variantId;
+    this.spawnWave = spawnWave;
 
     const availableVariants =
       ENEMY_CONFIG[enemyType]?.variants || ENEMY_CONFIG.normal.variants;
@@ -196,16 +209,18 @@ export class Enemy {
 
     this.renderer = new EnemyRenderer(scene, stats, cellSize);
 
-    this.updateHpDisplay(this.cellSize);
-
     this.container = scene.add.container(startX, startY, [
-      this.renderer.statusAura,
       this.renderer.sprite,
-      this.renderer.hpBar,
-      this.renderer.hpText,
-      this.renderer.stunIcon,
-      this.renderer.statusParticles,
     ]);
+    this.renderer.container = this.container;
+    this.hpContainer = scene.add
+      .container(startX, startY, [
+        this.renderer.hpBarBg,
+        this.renderer.hpBarFill,
+        this.renderer.hpText,
+      ])
+      .setDepth(18.92 + startY * 0.00001);
+    this.updateHpDisplay(this.cellSize);
     this.container.setDepth(18 + startY * 0.001);
     this.container.setSize(cellSize, cellSize);
     this.container.setInteractive({ useHandCursor: true });
@@ -238,17 +253,29 @@ export class Enemy {
     this.hp -= finalDamage;
     if (this.hp <= 0) {
       this.hp = 0;
+      const killX = this.x;
+      const killY = this.y;
+      const killedCb = this.onKilled;
       this.destroy();
+      killedCb?.(this, killX, killY);
     } else {
       this.hpDisplayDirty = true;
     }
   }
+
+  private hpBarSized: boolean = false;
 
   public updateHpDisplay(cellSize: number) {
     const width = cellSize * this.renderer.scale * 0.8;
     const height = Math.max(4, Math.round(3 * this.renderer.scale));
     const x = -width / 2;
     const y = this.renderer.topY - 6;
+
+    if (!this.hpBarSized) {
+      this.hpBarSized = true;
+      this.renderer.hpBarBg.setPosition(x, y).setDisplaySize(width, height);
+      this.renderer.hpBarFill.setPosition(x, y);
+    }
 
     const hpPct = Math.max(0, this.hp / this.maxHp);
 
@@ -261,11 +288,14 @@ export class Enemy {
     const barKey = `${fillW}_${barColor}`;
     if (barKey !== this.hpBarLastKey) {
       this.hpBarLastKey = barKey;
-      this.renderer.hpBar.clear();
-      this.renderer.hpBar.fillStyle(0x555555, 0.8);
-      this.renderer.hpBar.fillRect(x, y, width, height);
-      this.renderer.hpBar.fillStyle(barColor, 1);
-      this.renderer.hpBar.fillRect(x, y, fillW, height);
+      if (fillW <= 0) {
+        this.renderer.hpBarFill.setVisible(false);
+      } else {
+        this.renderer.hpBarFill
+          .setVisible(true)
+          .setDisplaySize(fillW, height)
+          .setTint(barColor);
+      }
     }
 
     const text = `${Math.ceil(this.hp)}/${this.maxHp}`;
@@ -325,14 +355,15 @@ export class Enemy {
 
     if (this.pathIndex >= this.path.length) return;
 
-    // Визуальные эффекты статусов — рисуем ДО проверки isStunned,
-    // чтобы пузырьки/огоньки продолжали лететь даже в стане.
+    // Визуальные эффекты статусов и 3D-пут — рисуем ДО проверки isStunned,
+    // чтобы пузырьки/огоньки и анимация корней работали даже в стане.
     this.renderer.updateStatusEffects(delta, cellSize, {
       slow: this.isSlowed(),
       poison: this.isPoisoned() || this.isInPoisonZone,
       burn: this.isBurning(),
       stun: this.isStunned,
     });
+    this.renderer.updateRootEntangle(delta, this.stunRemaining, this.isStunned);
 
     if (this.isStunned) return;
 
@@ -366,9 +397,10 @@ export class Enemy {
 
     if (distance <= step) {
       this.container.setPosition(targetX, targetY);
-      this.pathIndex++;
-      // Глубина пересчитывается только при смене клетки пути, а не каждый кадр.
+      this.hpContainer.setPosition(targetX, targetY);
       this.container.setDepth(18 + targetY * 0.001);
+      this.hpContainer.setDepth(18.92 + targetY * 0.00001);
+      this.pathIndex++;
 
       if (this.pathIndex >= this.path.length) {
         this.onReachEnd(this);
@@ -378,6 +410,9 @@ export class Enemy {
       const ratio = step / distance;
       this.container.x += dx * ratio;
       this.container.y += dy * ratio;
+      this.hpContainer.setPosition(this.container.x, this.container.y);
+      this.container.setDepth(18 + this.container.y * 0.001);
+      this.hpContainer.setDepth(18.92 + this.container.y * 0.00001);
     }
   }
 
@@ -390,12 +425,11 @@ export class Enemy {
     this.burnRemaining = 0;
     this.stunRemaining = 0;
 
-    // ИСПРАВЛЕНО: container владеет всеми объектами рендерера,
-    // поэтому одного container.destroy() достаточно.
-    // Раньше сначала вызывался renderer.destroy(), а потом
-    // container.destroy() — двойное уничтожение одних и тех же объектов.
     if (this.container) {
       this.container.destroy();
+    }
+    if (this.hpContainer) {
+      this.hpContainer.destroy();
     }
   }
 
@@ -436,6 +470,11 @@ export class Enemy {
     if (this.isDead) return;
 
     this.isStunned = true;
-    this.stunRemaining = durationMs;
+    this.stunRemaining = Math.max(this.stunRemaining, durationMs);
+  }
+
+  public applyRootEntangle(durationMs: number) {
+    if (this.isDead) return;
+    this.renderer.startRootEntangle(durationMs);
   }
 }

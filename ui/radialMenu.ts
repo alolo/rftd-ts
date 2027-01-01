@@ -1,6 +1,6 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "../main";
-import { attachTooltip, hideTooltip } from "../tooltip";
+import { attachTooltipWithAction, hideTooltip } from "../tooltip";
 import type { QuickBuildTarget } from "../managers/interactionManager";
 
 export type RadialMode = "build" | "crop";
@@ -20,6 +20,8 @@ interface RadialButton {
   container: Phaser.GameObjects.Container;
   bg: Phaser.GameObjects.Image;
   icon: Phaser.GameObjects.Image;
+  action?: () => void;
+  quickTarget?: QuickBuildTarget | null;
 }
 
 export class RadialMenu {
@@ -96,12 +98,26 @@ export class RadialMenu {
       btn.on("pointerover", () => btnBg.setTint(0xdddddd));
       btn.on("pointerout", () => btnBg.clearTint());
 
-      attachTooltip(this.scene, btn, () => {
-        const tooltips = this.getTooltipsForMode();
-        return tooltips[index] ?? "";
-      });
+      const entry: RadialButton = { container: btn, bg: btnBg, icon };
+      attachTooltipWithAction(
+        this.scene,
+        btn,
+        () => {
+          const tooltips = this.getTooltipsForMode();
+          return tooltips[index] ?? "";
+        },
+        (p) => {
+          const shift = !!(p.event as MouseEvent | undefined)?.shiftKey;
+          if (shift && entry.quickTarget) {
+            this.callbacks.quickBuildActivate(entry.quickTarget);
+          } else {
+            entry.action?.();
+          }
+        },
+        { position: "above-target" },
+      );
 
-      this.buttons.push({ container: btn, bg: btnBg, icon });
+      this.buttons.push(entry);
       this.container.add(btn);
     });
 
@@ -118,19 +134,11 @@ export class RadialMenu {
     this.closeBtn.on("pointerover", () => closeBg.setTint(0xdddddd));
     this.closeBtn.on("pointerout", () => closeBg.clearTint());
 
-    attachTooltip(this.scene, this.closeBtn, () => {
-      return this.mode === "crop" ? "[ESC] Назад к башням" : "[ESC] Закрыть";
-    });
-
-    this.closeBtn.on(
-      "pointerdown",
-      (
-        _p: Phaser.Input.Pointer,
-        _lx: number,
-        _ly: number,
-        e: Phaser.Types.Input.EventData,
-      ) => {
-        e.stopPropagation();
+    attachTooltipWithAction(
+      this.scene,
+      this.closeBtn,
+      () => (this.mode === "crop" ? "[ESC] Назад к башням" : "[ESC] Закрыть"),
+      () => {
         if (this.mode === "crop") {
           // В режиме овощей — возврат в меню постройки.
           this.switchMode("build");
@@ -139,6 +147,7 @@ export class RadialMenu {
           this.callbacks.onClose();
         }
       },
+      { position: "above-target" },
     );
 
     this.container.add(this.closeBtn);
@@ -162,14 +171,16 @@ export class RadialMenu {
     );
 
     this.container.setPosition(clampedX, clampedY);
-    this.container.setScale(0);
+    this.container.setScale(0.72);
+    this.container.setAlpha(0);
     this.container.setVisible(true);
     this.isOpen = true;
 
     this.scene.tweens.add({
       targets: this.container,
       scale: 1,
-      duration: 180,
+      alpha: 1,
+      duration: 175,
       ease: "Back.easeOut",
     });
 
@@ -227,13 +238,17 @@ export class RadialMenu {
     hideTooltip();
     if (!this.isOpen) return;
     this.isOpen = false;
+    this.scene.tweens.killTweensOf(this.container);
 
     this.scene.tweens.add({
       targets: this.container,
-      scale: 0,
-      duration: 150,
-      ease: "Back.easeIn",
-      onComplete: () => this.container.setVisible(false),
+      scale: 0.78,
+      alpha: 0,
+      duration: 120,
+      ease: "Cubic.easeIn",
+      onComplete: () => {
+        if (!this.isOpen) this.container.setVisible(false);
+      },
     });
   }
 
@@ -279,25 +294,10 @@ export class RadialMenu {
     quickTarget: QuickBuildTarget | null,
   ) {
     const btn = this.buttons[index];
-    btn.icon.setTexture("icon", iconKey);
-
-    btn.container.off("pointerdown");
-    btn.container.on(
-      "pointerdown",
-      (
-        p: Phaser.Input.Pointer,
-        _lx: number,
-        _ly: number,
-        e: Phaser.Types.Input.EventData,
-      ) => {
-        e.stopPropagation();
-        const shift = !!(p.event as MouseEvent | undefined)?.shiftKey;
-        if (shift && quickTarget) {
-          this.callbacks.quickBuildActivate(quickTarget);
-        } else {
-          action();
-        }
-      },
-    );
+    if (btn.icon.frame?.name !== iconKey) {
+      btn.icon.setTexture("icon", iconKey);
+    }
+    btn.action = action;
+    btn.quickTarget = quickTarget;
   }
 }

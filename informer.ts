@@ -5,8 +5,11 @@ import { createCurvedTitle } from "./ui/CurvedTitle";
 
 export class Informer {
   public container!: Phaser.GameObjects.Container;
-  private readonly MENU_WIDTH = 420;
-  private readonly MENU_HEIGHT = 540;
+  private readonly UI_SCALE = 1.3;
+  private readonly MENU_WIDTH = Math.round(420 * 1.3);
+  private readonly MENU_HEIGHT = Math.round(540 * 1.3);
+  // Индивидуальное смещение иконки для изогнутого заголовка "Энциклопедия башен"
+  private readonly TITLE_ICON_OFFSET = { x: 6, y: -13 };
   private slotZones: Phaser.GameObjects.Zone[] = [];
 
   constructor(private scene: MainScene) {
@@ -42,7 +45,8 @@ export class Informer {
         ) => e.stopPropagation(),
       );
 
-    // Фон — деревянная панель через nineslice
+    // Фон — деревянная панель через nineslice (+30%)
+    const panelCorner = Math.round(50 * this.UI_SCALE);
     const bg = this.scene.add.nineslice(
       0,
       0,
@@ -50,58 +54,66 @@ export class Informer {
       "woodButtonClear",
       this.MENU_WIDTH,
       this.MENU_HEIGHT,
-      50,
-      50,
-      50,
-      50,
+      panelCorner,
+      panelCorner,
+      panelCorner,
+      panelCorner,
     );
 
-    // Баннер-заголовок сверху
+    // Баннер-заголовок сверху (+30%)
     const banner = this.scene.add.image(
       0,
-      -this.MENU_HEIGHT / 2 + 5,
+      -this.MENU_HEIGHT / 2 + Math.round(5 * this.UI_SCALE),
       "ui_v2",
       "greenBanner1",
     );
-    banner.setScale(0.6);
+    banner.setScale(0.6 * this.UI_SCALE);
 
-    // Группа заголовка: иконка книги + текст
-    const titleGroup = this.scene.add.container(0, -this.MENU_HEIGHT / 2 + 12);
+    // Группа заголовка: иконка книги + текст (+30%)
+    const titleGroup = this.scene.add.container(
+      0,
+      -this.MENU_HEIGHT / 2 + Math.round(12 * this.UI_SCALE),
+    );
 
+    const iconSize = Math.round(26 * this.UI_SCALE);
     const bookIcon = this.scene.add
       .image(0, 0, "icon", "book")
-      .setDisplaySize(26, 26);
+      .setDisplaySize(iconSize, iconSize);
 
     const titleText = createCurvedTitle(
       this.scene,
       0,
       0,
       "ЭНЦИКЛОПЕДИЯ БАШЕН",
-      800,
+      Math.round(800 * this.UI_SCALE),
       0.32,
       false,
-      "18px",
+      `${Math.round(18 * this.UI_SCALE)}px`,
       "#ffffff",
       "#1f3d1f",
-      4,
+      5,
     );
 
-    const gap = 8;
+    const gap = Math.round(8 * this.UI_SCALE);
     const iconW = bookIcon.displayWidth;
     const titleBounds = titleText.getBounds();
-    bookIcon.setX(titleBounds.left - gap - iconW / 2 + 8);
+    bookIcon.setPosition(
+      titleBounds.left - gap - iconW / 2 + this.TITLE_ICON_OFFSET.x,
+      this.TITLE_ICON_OFFSET.y,
+    );
 
     titleGroup.add([bookIcon, titleText]);
 
-    // Кнопка закрытия — деревянный крестик в правом верхнем углу
+    // Кнопка закрытия — деревянный крестик в правом верхнем углу (+30%)
+    const closeSize = Math.round(32 * this.UI_SCALE);
     const btnClose = this.scene.add
       .image(
-        this.MENU_WIDTH / 2 - 6,
-        -this.MENU_HEIGHT / 2 + 6,
+        this.MENU_WIDTH / 2 - Math.round(6 * this.UI_SCALE),
+        -this.MENU_HEIGHT / 2 + Math.round(6 * this.UI_SCALE),
         "ui_v2",
         "squareButtonWoodClose",
       )
-      .setDisplaySize(32, 32)
+      .setDisplaySize(closeSize, closeSize)
       .setInteractive({ useHandCursor: true })
       .on("pointerdown", () => this.hide())
       .on("pointerover", () => btnClose.setTint(0xdddddd))
@@ -109,14 +121,14 @@ export class Informer {
 
     this.container.add([blocker, bg, banner, titleGroup, btnClose]);
 
-    // --- ГЕНЕРИРУЕМ СЕТКУ БАШЕН ---
+    // --- ГЕНЕРИРУЕМ СЕТКУ БАШЕН (+30%) ---
     const cols = 7;
-    const cellSize = 48;
-    const spacing = 5;
+    const cellSize = Math.round(48 * this.UI_SCALE);
+    const spacing = Math.round(5 * this.UI_SCALE);
     const totalCellSize = cellSize + spacing;
 
     const startX = -((cols * totalCellSize) / 2) + totalCellSize / 2;
-    const startY = -this.MENU_HEIGHT / 2 + 100;
+    const startY = -this.MENU_HEIGHT / 2 + Math.round(100 * this.UI_SCALE);
 
     // Один Graphics для ВСЕХ фонов — вместо 56 отдельных.
     const allSlotBg = this.scene.add.graphics();
@@ -167,7 +179,7 @@ export class Informer {
         const maxDim = Math.max(towerIcon.width, towerIcon.height);
         let baseScale = 0.31;
         if (maxDim > 0) {
-          baseScale = (cellSize - 12) / maxDim;
+          baseScale = (cellSize - Math.round(12 * this.UI_SCALE)) / maxDim;
           towerIcon.setScale(baseScale);
         }
         towerIcons.push(towerIcon);
@@ -242,6 +254,7 @@ export class Informer {
   }
 
   public hide() {
+    if (!this.isVisible()) return;
     this.container.setVisible(false);
     this.slotZones.forEach((z) => z.disableInteractive());
     if (this.scene.interaction.selectedInformerTower) {

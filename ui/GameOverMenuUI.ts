@@ -1,7 +1,17 @@
 import * as Phaser from "phaser";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { MainScene } from "../main";
 import { SaveSystem } from "../saveSystem";
 import { createCurvedTitle } from "./CurvedTitle";
+
+interface SaveFilePluginInterface {
+  saveTextFile(options: {
+    filename: string;
+    content: string;
+  }): Promise<{ saved: boolean; location: string; filename: string }>;
+}
+
+const SaveFile = registerPlugin<SaveFilePluginInterface>("SaveFile");
 
 export class GameOverMenuUI {
   private scene: MainScene;
@@ -172,6 +182,27 @@ export class GameOverMenuUI {
     );
     codeBox.setAngle(90);
 
+    if (this.scene.isMadnessMode) {
+      const diff = this.scene.currentDifficultyLevel;
+      const winBonus =
+        diff === "easy" || diff === "normal" || diff === "hard" ? 3 : 2;
+      const madnessBanner = this.scene.add
+        .text(
+          centerX,
+          centerY - 142,
+          `⚡ Режим Безумия пройден! (засчитано x${winBonus} побед)`,
+          {
+            fontSize: "17px",
+            color: "#ff8a65",
+            fontStyle: "bold",
+            stroke: "#000000",
+            strokeThickness: 4,
+          },
+        )
+        .setOrigin(0.5);
+      c.add(madnessBanner);
+    }
+
     const codeLabel = this.scene.add
       .text(centerX, centerY - 105, "Ваш код сохранения:", {
         fontSize: "16px",
@@ -284,15 +315,11 @@ export class GameOverMenuUI {
     c.add([defeatSubtitle, btnRestart]);
   }
 
-  private downloadSaveFile() {
+  private async downloadSaveFile() {
     const meta = this.scene.metaProgress;
     if (!meta) return;
 
     const reportContent = meta.generateSaveReport();
-    const blob = new Blob([reportContent], {
-      type: "text/plain;charset=utf-8",
-    });
-    const url = window.URL.createObjectURL(blob);
 
     const now = new Date();
     const year = now.getFullYear();
@@ -301,16 +328,63 @@ export class GameOverMenuUI {
     const hours = String(now.getHours()).padStart(2, "0");
     const minutes = String(now.getMinutes()).padStart(2, "0");
     const seconds = String(now.getSeconds()).padStart(2, "0");
-    const timestamp = `[${year}-${month}-${day}_${hours}-${minutes}-${seconds}]`;
+    const timestamp = `${year}-${month}-${day}_${hours}-${minutes}-${seconds}`;
+    const safeNick =
+      SaveSystem.nickname.replace(/[^a-zA-Z0-9._-]/g, "_") || "player";
+    const filename = `TDSave_${safeNick}_${timestamp}.txt`;
 
+    // Нативный Android / iOS (Capacitor)
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const res = await SaveFile.saveTextFile({
+          filename,
+          content: reportContent,
+        });
+        if (res?.saved) {
+          this.scene.showNotification(
+            res.location === "Downloads"
+              ? "Файл успешно сохранен в Загрузки!"
+              : "Файл успешно сохранен!",
+          );
+          return;
+        }
+      } catch (err) {
+        console.warn("[SaveFile] native save failed:", err);
+      }
+    }
+
+    // Мобильный браузер: Web Share API с файлом
+    const blob = new Blob([reportContent], {
+      type: "text/plain;charset=utf-8",
+    });
+    const isTouchDevice = !this.scene.sys.game.device.os.desktop;
+    if (
+      isTouchDevice &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function"
+    ) {
+      try {
+        const file = new File([blob], filename, { type: "text/plain" });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: filename, files: [file] });
+          this.scene.showNotification("Файл успешно сохранен!");
+          return;
+        }
+      } catch (err: any) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+
+    // Десктоп / Electron / fallback браузера
+    const url = window.URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `TDSave_${SaveSystem.nickname}_${timestamp}.txt`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 
-    this.scene.showNotification("💾 Файл успешно сохранен!");
+    this.scene.showNotification("Файл успешно сохранен!");
   }
 }

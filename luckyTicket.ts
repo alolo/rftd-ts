@@ -25,7 +25,7 @@ const PRIZES: Array<{
     chance: 4,
     frame: "couponReroll",
   },
-  { id: 4, name: "Неудача", color: "#777777", chance: 28, frame: null },
+  { id: 4, name: "Неудача", color: "#777777", chance: 26, frame: null },
   { id: 5, name: "Золото (+300)", color: "#ffea00", chance: 4, frame: "gold" },
   {
     id: 6,
@@ -43,13 +43,20 @@ const PRIZES: Array<{
     chance: 1,
     frame: "ticket",
   },
-  { id: 10, name: "Неудача", color: "#777777", chance: 28, frame: null },
+  { id: 10, name: "Неудача", color: "#777777", chance: 26, frame: null },
   {
     id: 11,
     name: "2 случайных овоща",
     color: "#55ff55",
     chance: 8,
     frame: null,
+  },
+  {
+    id: 12,
+    name: "Медаль (+1)",
+    color: "#ffbb33",
+    chance: 4,
+    frame: "medal",
   },
 ];
 
@@ -219,10 +226,11 @@ export class LuckyTicket {
         150,
         "Возможные призы:\n" +
           "Джекпот (800з+50д) — 1%\n" +
+          "Медаль (+1) — 4%\n" +
           "Золото (+100, +300) — 12%\n" +
           "Семена (+10, +30) — 12%\n" +
           "Билеты (1 или 3 шт) — 3%\n" +
-          "Неудача (Ничего) — 56%\n" +
+          "Неудача (Ничего) — 52%\n" +
           "Купон на 100% скидку — 4%\n" +
           "Купон замены башни — 4%\n" +
           "Два случайных овоща — 8%",
@@ -264,7 +272,7 @@ export class LuckyTicket {
   }
 
   public hide() {
-    if (this.isSpinning) return;
+    if (this.isSpinning || !this.container.visible) return;
     this.container.setVisible(false);
     this.prizeTooltip.setVisible(false);
   }
@@ -402,10 +410,15 @@ export class LuckyTicket {
         this.scene.inventory.addItem(Phaser.Utils.Array.GetRandom(veggies), 1);
         this.scene.inventory.addItem(Phaser.Utils.Array.GetRandom(veggies), 1);
         break;
+      case 12:
+        this.scene.economy.addMedals(1);
+        this.scene.showNotification("Получена медаль!");
+        break;
     }
 
     this.scene.goldText.setText(`: ${this.scene.economy.gold}`);
     this.scene.woodText.setText(`: ${this.scene.economy.wood}`);
+    this.scene.medalsText.setText(`: ${this.scene.economy.medals}`);
     this.updateBtnText();
 
     this.scene.updateMarketUI();

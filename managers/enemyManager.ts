@@ -3,6 +3,59 @@ import type { MainScene } from "../main";
 import { Enemy } from "../enemies/enemy";
 import { Skeleton } from "../skeleton";
 import { Mine } from "../mine";
+import {
+  CoinFxPool,
+  acquireCritText,
+  acquireFxImage,
+  releaseCritText,
+  releaseFxImage,
+} from "../fxAtlas";
+
+interface GroundZone {
+  x: number;
+  y: number;
+  radius: number;
+  visualRadius: number;
+  baseBgScale: number;
+  duration: number;
+  dmgPerSec: number;
+  slowPct: number;
+  visual: Phaser.GameObjects.Image;
+  ringVisual: Phaser.GameObjects.Image;
+  mistSprites: Phaser.GameObjects.Image[];
+  sprites: Phaser.GameObjects.Image[];
+  damageType: number;
+  isBlackHole: boolean;
+  color: number;
+  zoneType: "fire" | "poison" | "slow" | "other";
+  particleTime: number;
+}
+
+interface WaveDrop {
+  img: Phaser.GameObjects.Image;
+  tStart: number;
+  lateralDir: number;
+  speedMult: number;
+  arcAmp: number;
+}
+
+interface ActiveWaveVisual {
+  x: number;
+  y: number;
+  cos: number;
+  sin: number;
+  perpX: number;
+  perpY: number;
+  length: number;
+  width: number;
+  angle: number;
+  isLava: boolean;
+  elapsed: number;
+  duration: number;
+  trail: Phaser.GameObjects.Image;
+  crests: Phaser.GameObjects.Image[];
+  drops: WaveDrop[];
+}
 
 export class EnemyManager {
   private scene: MainScene;
@@ -13,32 +66,24 @@ export class EnemyManager {
   public enemies: Enemy[] = [];
   public skeletons: Skeleton[] = [];
   public mines: Mine[] = [];
-  public groundZones: {
-    x: number;
-    y: number;
-    radius: number;
-    visualRadius: number;
-    duration: number;
-    dmgPerSec: number;
-    slowPct: number;
-    visual: Phaser.GameObjects.Graphics;
-    overlay: Phaser.GameObjects.Graphics;
-    damageType: number;
-    isBlackHole: boolean;
-    color: number;
-    zoneType: "fire" | "poison" | "slow" | "other";
-    particleTime: number;
-    overlayTimer: number;
-  }[] = [];
+  public groundZones: GroundZone[] = [];
+  private activeWaves: ActiveWaveVisual[] = [];
+  private coinPool: CoinFxPool;
+  private goldDirtyThisFrame: boolean = false;
 
   constructor(scene: MainScene) {
     this.scene = scene;
+    this.coinPool = new CoinFxPool(this.scene, 96);
+    const cleanup = () => this.clearActiveWaves();
+    scene.events.once("shutdown", cleanup);
+    scene.events.once("destroy", cleanup);
   }
 
   public spawnEnemy(
     enemyType: string,
     variantId: number,
     hpMultiplier: number,
+    spawnWave: number = 1,
   ) {
     const newEnemy = new Enemy(
       this.scene,
@@ -48,8 +93,30 @@ export class EnemyManager {
       variantId,
       hpMultiplier,
       (e: Enemy) => this.handleEnemyReachedEnd(e),
+      spawnWave,
+      (e: Enemy, x: number, y: number) => this.handleEnemyKilled(e, x, y),
     );
     this.enemies.push(newEnemy);
+  }
+
+  private handleEnemyKilled(enemy: Enemy, x: number, y: number) {
+    if (this.scene.isGameOver) return;
+    const reward = this.scene.economy.rollKillGold(
+      enemy.spawnWave,
+      this.scene.currentDifficultyLevel,
+      enemy.isBoss,
+      this.scene.isMadnessMode,
+    );
+    if (reward > 0) {
+      this.scene.economy.addGold(reward);
+      this.goldDirtyThisFrame = true;
+    }
+
+    if (enemy.isBoss) {
+      this.coinPool.spawnBossBurst(x, y, reward, 13);
+    } else {
+      this.coinPool.spawnSingle(x, y - 10, reward);
+    }
   }
 
   public spawnSkeleton(x: number, y: number) {
@@ -76,19 +143,89 @@ export class EnemyManager {
     damageType: number = 1,
     isBlackHole: boolean = false,
   ) {
-    const visual = this.scene.add.graphics();
-    visual.fillStyle(color, 0.05);
-    visual.fillCircle(x, y, radius * this.VISUAL_BG_SCALE);
-    visual.setDepth(4);
-    visual.enableFilters().filters!.external.addMask(this.scene.pathMaskSource);
-
-    const overlay = this.scene.add.graphics();
-    overlay.setDepth(5);
-    overlay
-      .enableFilters()
-      .filters!.external.addMask(this.scene.pathMaskSource);
-
+    // Без enableFilters/FBO-масок: обрезка по траве идёт за счёт слоя terrain_grass_overlay на depth 3.65.
     const zoneType = this.classifyZoneColor(color, isBlackHole);
+    const visualRadius = radius * this.VISUAL_PARTICLES_SCALE;
+    const baseBgScale = (radius * 0.92) / 30;
+
+    const bgColor =
+      zoneType === "fire"
+        ? color === 0x8b0000
+          ? 0xc62828
+          : 0xff5500
+        : zoneType === "poison"
+          ? 0x22ee44
+          : isBlackHole
+            ? 0x5511aa
+            : color;
+
+    const visual = acquireFxImage(this.scene, "fx_circle", x, y, 3.4);
+    visual
+      .setTint(bgColor)
+      .setAlpha(isBlackHole ? 0.34 : 0.32)
+      .setScale(baseBgScale, baseBgScale * 0.68);
+
+    const ringScale = (radius * 0.96) / 56;
+    const ringColor =
+      zoneType === "fire"
+        ? 0xff9e2c
+        : zoneType === "poison"
+          ? 0x6dff6d
+          : isBlackHole
+            ? 0xcc77ff
+            : 0x88ddff;
+    const ringVisual = acquireFxImage(this.scene, "fx_zone_ring", x, y, 3.45);
+    ringVisual
+      .setTint(ringColor)
+      .setAlpha(0.76)
+      .setScale(ringScale, ringScale * 0.68);
+
+    const mistSprites: Phaser.GameObjects.Image[] = [];
+    const sprites: Phaser.GameObjects.Image[] = [];
+
+    if (isBlackHole) {
+      const spiral = acquireFxImage(this.scene, "bh_spiral", x, y, 3.5);
+      spiral.setScale(visualRadius / 78, (visualRadius / 78) * 0.68);
+      const core = acquireFxImage(this.scene, "bh_core", x, y, 3.54);
+      core.setScale((visualRadius * 0.5) / 28, ((visualRadius * 0.5) / 28) * 0.68);
+      sprites.push(spiral, core);
+      for (let i = 0; i < 8; i++) {
+        const p = acquireFxImage(this.scene, "fx_spark", x, y, 3.52);
+        p.setTint(i % 2 === 0 ? 0xe5a8ff : 0xffffff);
+        mistSprites.push(p);
+      }
+    } else if (zoneType === "fire") {
+      for (let i = 0; i < 4; i++) {
+        const glow = acquireFxImage(this.scene, "fx_soft_circle", x, y, 3.47);
+        glow.setTint(i % 2 === 0 ? 0xff4400 : 0xffaa00);
+        mistSprites.push(glow);
+      }
+      for (let i = 0; i < 14; i++) {
+        const s = acquireFxImage(this.scene, "fx_flame", x, y, 3.52);
+        sprites.push(s);
+      }
+    } else if (zoneType === "poison") {
+      for (let i = 0; i < 4; i++) {
+        const wisp = acquireFxImage(this.scene, "fx_poison_wisp", x, y, 3.47);
+        wisp.setTint(i % 2 === 0 ? 0x33ff55 : 0x99ff44);
+        mistSprites.push(wisp);
+      }
+      for (let i = 0; i < 14; i++) {
+        const s = acquireFxImage(this.scene, "fx_bubble", x, y, 3.52);
+        sprites.push(s);
+      }
+    } else if (zoneType === "slow") {
+      for (let i = 0; i < 8; i++) {
+        const s = acquireFxImage(this.scene, "fx_snowflake", x, y, 3.52);
+        sprites.push(s);
+      }
+    } else {
+      for (let i = 0; i < 6; i++) {
+        const s = acquireFxImage(this.scene, "fx_soft_circle", x, y, 3.5);
+        s.setTint(color);
+        sprites.push(s);
+      }
+    }
 
     // Врата боли (6-3): единоразовый взрыв при создании + последующее горение
     if (color === 0x8b0000) {
@@ -99,70 +236,74 @@ export class EnemyManager {
       x,
       y,
       radius,
-      visualRadius: radius * this.VISUAL_PARTICLES_SCALE,
+      visualRadius,
+      baseBgScale,
       duration,
       dmgPerSec,
       slowPct,
       visual,
-      overlay,
+      ringVisual,
+      mistSprites,
+      sprites,
       damageType,
       isBlackHole,
       color,
       zoneType,
       particleTime: 0,
-      overlayTimer: 0,
     });
   }
 
   public spawnExplosion(x: number, y: number, radius: number) {
     // 1. Яркая вспышка
-    const flash = this.scene.add.graphics().setPosition(x, y).setDepth(14);
-    flash.fillStyle(0xffffff, 0.9);
-    flash.fillCircle(0, 0, radius * 0.3);
+    const flash = acquireFxImage(this.scene, "fx_circle", x, y, 14);
+    flash.setAlpha(0.9).setScale((radius * 0.3) / 30);
     this.scene.tweens.add({
       targets: flash,
       alpha: 0,
-      scale: 2.5,
+      scale: ((radius * 0.3) / 30) * 2.5,
       duration: 200,
       ease: "Quad.easeOut",
-      onComplete: () => flash.destroy(),
+      onComplete: () => releaseFxImage(this.scene, flash),
     });
 
     // 2. Огненный шар (два слоя)
-    const ball = this.scene.add.graphics().setPosition(x, y).setDepth(14);
-    ball.fillStyle(0xffaa00, 0.85);
-    ball.fillCircle(0, 0, radius * 0.35);
-    ball.fillStyle(0xff4400, 0.6);
-    ball.fillCircle(0, 0, radius * 0.55);
+    const ballOuter = acquireFxImage(this.scene, "fx_circle", x, y, 14);
+    ballOuter.setTint(0xff4400).setAlpha(0.6).setScale((radius * 0.55) / 30);
+    const ballInner = acquireFxImage(this.scene, "fx_circle", x, y, 14);
+    ballInner.setTint(0xffaa00).setAlpha(0.85).setScale((radius * 0.35) / 30);
     this.scene.tweens.add({
-      targets: ball,
+      targets: [ballOuter, ballInner],
       alpha: 0,
-      scale: 2,
+      scale: "+=0.7",
       duration: 420,
       ease: "Quad.easeOut",
-      onComplete: () => ball.destroy(),
+      onComplete: () => {
+        releaseFxImage(this.scene, ballOuter);
+        releaseFxImage(this.scene, ballInner);
+      },
     });
 
     // 3. Ударная волна — расходящееся кольцо
-    const shockwave = this.scene.add.graphics().setPosition(x, y).setDepth(15);
-    shockwave.lineStyle(4, 0xffcc33, 1);
-    shockwave.strokeCircle(0, 0, radius * 0.3);
+    const shockwave = acquireFxImage(this.scene, "fx_ring", x, y, 15);
+    const swScale = (radius * 0.3) / 28;
+    shockwave.setTint(0xffcc33).setScale(swScale);
     this.scene.tweens.add({
       targets: shockwave,
-      scale: 3.5,
+      scale: swScale * 3.5,
       alpha: 0,
       duration: 380,
       ease: "Quad.easeOut",
-      onComplete: () => shockwave.destroy(),
+      onComplete: () => releaseFxImage(this.scene, shockwave),
     });
 
-    // 4. Искры разлетаются радиально
-    for (let i = 0; i < 14; i++) {
-      const angle = (i / 14) * Math.PI * 2 + Math.random() * 0.3;
+    // 4. Искры разлетаются радиально (пул Image вместо Graphics)
+    for (let i = 0; i < 12; i++) {
+      const angle = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
       const dist = radius * (0.6 + Math.random() * 0.4);
-      const spark = this.scene.add.graphics().setPosition(x, y).setDepth(15);
-      spark.fillStyle(i % 2 ? 0xffdd44 : 0xff6600, 1);
-      spark.fillCircle(0, 0, 2 + Math.random() * 2);
+      const spark = acquireFxImage(this.scene, "fx_spark", x, y, 15);
+      spark
+        .setTint(i % 2 ? 0xffdd44 : 0xff6600)
+        .setScale(0.45 + Math.random() * 0.35);
       this.scene.tweens.add({
         targets: spark,
         x: x + Math.cos(angle) * dist,
@@ -170,7 +311,7 @@ export class EnemyManager {
         alpha: 0,
         duration: 350 + Math.random() * 200,
         ease: "Quad.easeOut",
-        onComplete: () => spark.destroy(),
+        onComplete: () => releaseFxImage(this.scene, spark),
       });
     }
 
@@ -209,16 +350,23 @@ export class EnemyManager {
       this.scene.achievements.unlock("near_death");
     }
 
-    const damageFlash = this.scene.add.graphics();
-    damageFlash.fillStyle(0xfa8072, 0.5);
-    damageFlash.fillRect(0, 0, this.scene.scale.width, this.scene.scale.height);
-    damageFlash.setDepth(500);
+    const damageFlash = acquireFxImage(
+      this.scene,
+      "white_px",
+      this.scene.scale.width / 2,
+      this.scene.scale.height / 2,
+      500,
+    );
+    damageFlash
+      .setTint(0xfa8072)
+      .setAlpha(0.5)
+      .setDisplaySize(this.scene.scale.width, this.scene.scale.height);
 
     this.scene.tweens.add({
       targets: damageFlash,
       alpha: 0,
       duration: 300,
-      onComplete: () => damageFlash.destroy(),
+      onComplete: () => releaseFxImage(this.scene, damageFlash),
     });
 
     if (this.scene.playerLives <= 0) {
@@ -258,23 +406,20 @@ export class EnemyManager {
       zone.duration -= delta;
 
       if (zone.duration <= 0) {
-        zone.visual.destroy();
-        zone.overlay.destroy();
+        releaseFxImage(this.scene, zone.visual);
+        releaseFxImage(this.scene, zone.ringVisual);
+        for (let s = 0; s < zone.mistSprites.length; s++) {
+          releaseFxImage(this.scene, zone.mistSprites[s]);
+        }
+        for (let s = 0; s < zone.sprites.length; s++) {
+          releaseFxImage(this.scene, zone.sprites[s]);
+        }
         this.groundZones.splice(i, 1);
         continue;
       }
 
-      // Анимация частиц на поверхности зоны: перерисовываем оверлей ~20 раз/сек,
-      // а не каждый кадр (на крупных зонах это десятки фигур за кадр).
       zone.particleTime += delta;
-      zone.overlayTimer += delta;
-      if (zone.overlayTimer >= 45) {
-        zone.overlayTimer -= 45;
-        zone.overlay.clear();
-        if (zone.zoneType === "fire") this.drawFireOverlay(zone);
-        else if (zone.zoneType === "poison") this.drawPoisonOverlay(zone);
-        else if (zone.zoneType === "slow") this.drawSlowOverlay(zone);
-      }
+      this.updateGroundZoneVisuals(zone);
 
       const zoneRadiusSq = zone.radius * zone.radius;
       for (const enemy of this.enemies) {
@@ -322,220 +467,130 @@ export class EnemyManager {
 
     for (let i = this.mines.length - 1; i >= 0; i--) {
       const m = this.mines[i];
-      m.update(this.enemies);
+      m.update(this.enemies, delta);
       if (m.isDead) this.mines.splice(i, 1);
     }
-  }
-  private drawFireOverlay(zone: {
-    x: number;
-    y: number;
-    radius: number;
-    visualRadius: number;
-    overlay: Phaser.GameObjects.Graphics;
-    particleTime: number;
-  }) {
-    const t = zone.particleTime * 0.001;
 
-    const FLAME_COUNT = 18;
-    for (let i = 0; i < FLAME_COUNT; i++) {
-      const h1 = ((i * 2654435761) >>> 0) / 4294967295;
-      const h2 = ((i * 1597334677) >>> 0) / 4294967295;
+    this.coinPool.update(delta);
+    this.updateActiveWaves(delta);
 
-      const baseAngle = h1 * Math.PI * 2;
-      const baseR = Math.sqrt(h2) * zone.visualRadius * 0.85;
-
-      const phase = (t * 1.2 + i / FLAME_COUNT) % 1;
-      const wobble = Math.sin(t * 3 + i * 1.7) * 4;
-
-      const px = zone.x + Math.cos(baseAngle) * baseR + wobble;
-      const py = zone.y + Math.sin(baseAngle) * baseR * 0.6 - phase * 30;
-
-      const alpha = (1 - phase) * 0.9;
-      zone.overlay.fillStyle(0xff4400, alpha * 0.55);
-      zone.overlay.fillCircle(px, py, 3 + (1 - phase) * 2.5);
-      zone.overlay.fillStyle(0xffdd44, alpha);
-      zone.overlay.fillCircle(px, py, 1.5);
-    }
-
-    const COALS = 8;
-    for (let i = 0; i < COALS; i++) {
-      const h1 = ((i * 374761393) >>> 0) / 4294967295;
-      const h2 = ((i * 668265263) >>> 0) / 4294967295;
-      const angle = h1 * Math.PI * 2;
-      const r = Math.sqrt(h2) * zone.visualRadius * 0.8;
-      const px = zone.x + Math.cos(angle) * r;
-      const py = zone.y + Math.sin(angle) * r * 0.6;
-
-      const pulse = 0.5 + Math.sin(t * 2 + i) * 0.5;
-      zone.overlay.fillStyle(0xffaa00, 0.4 + pulse * 0.3);
-      zone.overlay.fillCircle(px, py, 2);
-      zone.overlay.fillStyle(0xffdd44, pulse * 0.6);
-      zone.overlay.fillCircle(px, py, 1);
+    if (this.goldDirtyThisFrame) {
+      this.goldDirtyThisFrame = false;
+      this.scene.goldText.setText(`: ${this.scene.economy.gold}`);
     }
   }
 
-  private drawPoisonOverlay(zone: {
-    x: number;
-    y: number;
-    radius: number;
-    visualRadius: number;
-    overlay: Phaser.GameObjects.Graphics;
-    particleTime: number;
-  }) {
+  private updateGroundZoneVisuals(zone: GroundZone) {
     const t = zone.particleTime * 0.001;
+    const pulse = 1 + Math.sin(t * 3.8) * 0.05;
+    const fadeOut = zone.duration < 450 ? Math.max(0, zone.duration / 450) : 1;
 
-    const BUBBLE_COUNT = 20;
-    for (let i = 0; i < BUBBLE_COUNT; i++) {
-      const h1 = ((i * 2654435761) >>> 0) / 4294967295;
-      const h2 = ((i * 1597334677) >>> 0) / 4294967295;
+    zone.visual
+      .setAlpha((zone.isBlackHole ? 0.34 : 0.3) * (0.9 + Math.sin(t * 3) * 0.1) * fadeOut)
+      .setScale(zone.baseBgScale * pulse, zone.baseBgScale * 0.68 * pulse);
 
-      const baseAngle = h1 * Math.PI * 2;
-      const baseR = Math.sqrt(h2) * zone.visualRadius * 0.85;
+    const ringBase = (zone.radius * 0.96) / 56;
+    zone.ringVisual
+      .setRotation(zone.isBlackHole ? -t * 0.7 : t * 0.35)
+      .setAlpha((0.68 + Math.sin(t * 4.5) * 0.14) * fadeOut)
+      .setScale(ringBase * (0.98 + Math.sin(t * 3.8) * 0.04), ringBase * 0.68);
 
-      const phase = (t * 0.5 + i * 0.13) % 1;
-      const wobble = Math.sin(t * 2 + i * 1.3) * 3;
-
-      const px = zone.x + Math.cos(baseAngle) * baseR + wobble;
-      const py = zone.y + Math.sin(baseAngle) * baseR * 0.6 - phase * 22;
-
-      const alpha = (1 - phase) * 0.85;
-      zone.overlay.fillStyle(0x44cc44, alpha * 0.4);
-      zone.overlay.fillCircle(px, py, 4 + (1 - phase) * 3);
-      zone.overlay.fillStyle(0x88ff88, alpha);
-      zone.overlay.fillCircle(px, py, 2 + (1 - phase) * 1.5);
-      zone.overlay.fillStyle(0xccffcc, alpha);
-      zone.overlay.fillCircle(px - 1, py - 1, 0.8);
-    }
-  }
-
-  private drawSlowOverlay(zone: {
-    x: number;
-    y: number;
-    radius: number;
-    visualRadius: number;
-    overlay: Phaser.GameObjects.Graphics;
-    particleTime: number;
-    isBlackHole: boolean;
-    color: number;
-  }) {
-    const t = zone.particleTime * 0.001;
-
-    if (!zone.isBlackHole) {
-      for (let i = 0; i < 6; i++) {
-        const phase = (t * 0.4 + i / 6) % 1;
-        const angle = i * 1.57 + t * 2;
-        const dist = zone.visualRadius * phase * 0.9;
-        const px = zone.x + Math.cos(angle) * dist;
-        const py = zone.y + Math.sin(angle) * dist * 0.5;
-        zone.overlay.fillStyle(0xaa44ff, (1 - phase) * 0.7);
-        zone.overlay.fillCircle(px, py, 2);
-        zone.overlay.fillStyle(0xdd88ff, (1 - phase) * 0.4);
-        zone.overlay.fillCircle(px, py, 4);
+    if (zone.isBlackHole) {
+      const [spiral, core] = zone.sprites;
+      if (spiral) {
+        spiral.setRotation(-t * 2.7).setAlpha(0.95 * fadeOut);
+      }
+      if (core) {
+        const cPulse = 1 + Math.sin(t * 5) * 0.1;
+        const base = (zone.visualRadius * 0.5) / 28;
+        core.setScale(base * cPulse, base * 0.68 * cPulse).setAlpha(fadeOut);
+      }
+      for (let i = 0; i < zone.mistSprites.length; i++) {
+        const phase = (t * 0.95 + i / zone.mistSprites.length) % 1;
+        const dist = zone.visualRadius * (1 - phase) * 0.92;
+        const ang = i * 0.8 + phase * 4.8 + t * 1.8;
+        zone.mistSprites[i]
+          .setPosition(
+            zone.x + Math.cos(ang) * dist,
+            zone.y + Math.sin(ang) * dist * 0.65,
+          )
+          .setAlpha(Math.sin(phase * Math.PI) * 0.95 * fadeOut)
+          .setScale(0.45 + (1 - phase) * 0.55);
       }
       return;
     }
 
-    const ARMS = 4;
-    const PARTICLES_PER_ARM = 6;
-
-    const lerpColor = (a: number, b: number, k: number): number => {
-      const ar = (a >> 16) & 0xff,
-        ag = (a >> 8) & 0xff,
-        ab = a & 0xff;
-      const br = (b >> 16) & 0xff,
-        bg = (b >> 8) & 0xff,
-        bb = b & 0xff;
-      const r = Math.floor(ar + (br - ar) * k);
-      const g = Math.floor(ag + (bg - ag) * k);
-      const bl = Math.floor(ab + (bb - ab) * k);
-      return (r << 16) | (g << 8) | bl;
-    };
-
-    const OUTER = 0x4422aa;
-    const MID = 0xaa66ff;
-    const CORE = 0xeeccff;
-    const vr = zone.visualRadius;
-
-    zone.overlay.fillStyle(0x000000, 0.75);
-    zone.overlay.fillCircle(zone.x, zone.y, vr * 0.18);
-    zone.overlay.fillStyle(0x220033, 0.55);
-    zone.overlay.fillCircle(zone.x, zone.y, vr * 0.32);
-
-    const photonPulse = 0.6 + Math.sin(t * 3) * 0.4;
-    zone.overlay.lineStyle(2, 0xcc99ff, 0.55 * photonPulse);
-    zone.overlay.strokeEllipse(zone.x, zone.y, vr * 0.44, vr * 0.44 * 0.6);
-
-    const corePulse = 0.6 + Math.sin(t * 4) * 0.4;
-    zone.overlay.fillStyle(0xeeccff, corePulse * 0.4);
-    zone.overlay.fillCircle(zone.x, zone.y, vr * 0.12);
-    zone.overlay.fillStyle(0xffffff, corePulse * 0.75);
-    zone.overlay.fillCircle(zone.x, zone.y, vr * 0.05);
-
-    const jetPulse = 0.7 + Math.sin(t * 6) * 0.3;
-    const jetLen = vr * 0.6;
-    for (const dir of [-1, 1] as const) {
-      for (let i = 0; i < 10; i++) {
-        const fp = i / 10;
-        const jy = zone.y + dir * jetLen * fp;
-        const size = (1 - fp) * 2.2 * jetPulse;
-        const alpha = (1 - fp) * 0.85 * jetPulse;
-        zone.overlay.fillStyle(0xaaddff, alpha * 0.45);
-        zone.overlay.fillCircle(zone.x, jy, size * 2);
-        zone.overlay.fillStyle(0xffffff, alpha);
-        zone.overlay.fillCircle(zone.x, jy, size);
+    if (zone.zoneType === "fire") {
+      for (let i = 0; i < zone.mistSprites.length; i++) {
+        const ph = (t * 1.1 + i * 0.25) % 1;
+        const ang = t * 1.5 + (i / zone.mistSprites.length) * Math.PI * 2;
+        const r = zone.visualRadius * 0.38;
+        zone.mistSprites[i]
+          .setPosition(zone.x + Math.cos(ang) * r, zone.y + Math.sin(ang) * r * 0.65)
+          .setAlpha((0.28 + Math.sin(ph * Math.PI) * 0.22) * fadeOut)
+          .setScale((zone.visualRadius * 0.012) * (0.9 + Math.sin(t * 5 + i) * 0.15));
       }
+      const count = zone.sprites.length;
+      for (let i = 0; i < count; i++) {
+        const h1 = ((i * 2654435761) >>> 0) / 4294967295;
+        const h2 = ((i * 1597334677) >>> 0) / 4294967295;
+        const baseAngle = h1 * Math.PI * 2 + Math.sin(t * 0.6 + i) * 0.15;
+        const baseR = Math.sqrt(h2) * zone.visualRadius * 0.85;
+        const phase = (t * 1.35 + i / count) % 1;
+        const wobble = Math.sin(t * 4.2 + i * 1.7) * 5;
+        const px = zone.x + Math.cos(baseAngle) * baseR + wobble;
+        const py = zone.y + Math.sin(baseAngle) * baseR * 0.62 - phase * 30;
+        zone.sprites[i]
+          .setPosition(px, py)
+          .setAlpha((1 - phase) * 0.96 * fadeOut)
+          .setScale(0.95 + Math.sin(t * 8 + i) * 0.18, 1.0 + (1 - phase) * 0.48);
+      }
+      return;
     }
 
-    for (let arm = 0; arm < ARMS; arm++) {
-      const armOffset = (arm / ARMS) * Math.PI * 2;
-      for (let i = 0; i < PARTICLES_PER_ARM; i++) {
-        const phase = (t * 0.35 + i / PARTICLES_PER_ARM) % 1;
-        const easedPhase = Math.pow(phase, 1.7);
-        const dist = vr * (1 - easedPhase) * 0.9;
-        const wobble = (1 - phase) * Math.sin(t * 2) * 0.3;
-        const angle = armOffset + phase * 4.0 - t * (2 + phase * 3) + wobble;
-
-        const px = zone.x + Math.cos(angle) * dist;
-        const py = zone.y + Math.sin(angle) * dist * 0.6;
-
-        const color =
-          phase < 0.65
-            ? lerpColor(OUTER, MID, phase / 0.65)
-            : lerpColor(MID, CORE, (phase - 0.65) / 0.35);
-
-        const alpha = 0.3 + phase * 0.7;
-        const size = 5 - phase * 3;
-        const twinkle = 0.85 + Math.sin(t * 8 + i * 1.7 + arm) * 0.15;
-
-        zone.overlay.fillStyle(color, alpha * 0.35 * twinkle);
-        zone.overlay.fillCircle(px, py, size);
-        zone.overlay.fillStyle(color, alpha * 0.85 * twinkle);
-        zone.overlay.fillCircle(px, py, size * 0.55);
-        zone.overlay.fillStyle(0xffffff, alpha * twinkle);
-        zone.overlay.fillCircle(px, py, size * 0.25);
+    if (zone.zoneType === "poison") {
+      for (let i = 0; i < zone.mistSprites.length; i++) {
+        const dir = i % 2 === 0 ? 1 : -1;
+        const ang = t * 0.75 * dir + (i / zone.mistSprites.length) * Math.PI * 2;
+        const r = zone.visualRadius * 0.34;
+        const mScale = (zone.visualRadius / 44) * (0.85 + Math.sin(t * 2.5 + i) * 0.12);
+        zone.mistSprites[i]
+          .setPosition(zone.x + Math.cos(ang) * r, zone.y + Math.sin(ang) * r * 0.65)
+          .setRotation(t * 0.9 * dir + i)
+          .setScale(mScale, mScale * 0.72)
+          .setAlpha(0.62 * fadeOut);
       }
+      const count = zone.sprites.length;
+      for (let i = 0; i < count; i++) {
+        const h1 = ((i * 2654435761) >>> 0) / 4294967295;
+        const h2 = ((i * 1597334677) >>> 0) / 4294967295;
+        const baseAngle = h1 * Math.PI * 2;
+        const baseR = Math.sqrt(h2) * zone.visualRadius * 0.85;
+        const phase = (t * 0.75 + i * 0.14) % 1;
+        const wobble = Math.sin(t * 3 + i * 1.3) * 4;
+        const px = zone.x + Math.cos(baseAngle) * baseR + wobble;
+        const py = zone.y + Math.sin(baseAngle) * baseR * 0.62 - phase * 26;
+        zone.sprites[i]
+          .setPosition(px, py)
+          .setAlpha((1 - phase) * 0.95 * fadeOut)
+          .setScale(0.85 + Math.sin(phase * Math.PI) * 0.55);
+      }
+      return;
     }
 
-    for (let ring = 0; ring < 3; ring++) {
-      const ringDist = vr * (0.45 + ring * 0.22);
-      const SEGMENTS = 12;
-      const ringSpeed = t * (2.4 - ring * 0.5);
-      const ringPulse = 0.5 + Math.sin(t * 3 + ring) * 0.5;
-      const segColor = lerpColor(MID, CORE, 1 - ring / 3);
-
-      for (let s = 0; s < SEGMENTS; s++) {
-        if (s % 2 === 1) continue;
-        const baseAngle = (s / SEGMENTS) * Math.PI * 2 - ringSpeed;
-        const arcLen = ((Math.PI * 2) / SEGMENTS) * 0.6;
-        for (let a = 0; a < 5; a++) {
-          const angle = baseAngle + (arcLen * a) / 5;
-          const px = zone.x + Math.cos(angle) * ringDist;
-          const py = zone.y + Math.sin(angle) * ringDist * 0.6;
-          const edgeFade = Math.sin((a / 4) * Math.PI);
-          zone.overlay.fillStyle(segColor, 0.7 * edgeFade * ringPulse);
-          zone.overlay.fillCircle(px, py, 1.4);
-        }
-      }
+    const count = zone.sprites.length;
+    for (let i = 0; i < count; i++) {
+      const phase = (t * 0.55 + i / count) % 1;
+      const angle = (i / count) * Math.PI * 2 + t * 1.8;
+      const dist = zone.visualRadius * (0.25 + phase * 0.68);
+      zone.sprites[i]
+        .setPosition(
+          zone.x + Math.cos(angle) * dist,
+          zone.y + Math.sin(angle) * dist * 0.62,
+        )
+        .setRotation(t * 2 + i)
+        .setAlpha(Math.sin(phase * Math.PI) * 0.9 * fadeOut)
+        .setScale(zone.zoneType === "slow" ? 0.85 : 0.25);
     }
   }
 
@@ -548,313 +603,146 @@ export class EnemyManager {
     kind: "lava" | "water",
   ) {
     const isLava = kind === "lava";
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const perpX = -sin;
+    const perpY = cos;
 
-    // Палитра: вода — холодные бирюзовые тона, лава — раскалённые.
-    const deepColor = isLava ? 0x4a0a00 : 0x063a5e;
-    const midColor = isLava ? 0xb22a00 : 0x0f7ab8;
-    const brightColor = isLava ? 0xff6200 : 0x35b6e8;
-    const crestColor = isLava ? 0xffb21a : 0xaeeaff;
-    const foamColor = isLava ? 0xffe27a : 0xffffff;
-    const sparkleColor = isLava ? 0xfff3b0 : 0xdff8ff;
+    const trailColor = isLava ? 0xff4d00 : 0x009dff;
+    const crestColor = isLava ? 0xff9b26 : 0x42ddff;
+    const foamColor = isLava ? 0xfff08a : 0xe8fbff;
 
-    const baseWidth = 7;
-    const maxWidth = width;
-    const RIBBON_COUNT = 5;
-    const SEGMENTS = 14;
+    const trail = acquireFxImage(this.scene, "fx_wave_trail", x, y, 4.1);
+    trail
+      .setTint(trailColor)
+      .setRotation(angle)
+      .setOrigin(0.85, 0.5)
+      .setAlpha(0.75)
+      .setScale(0.2, Math.max(0.55, width / 84));
 
-    // Graphics поворачиваем на угол атаки: рисуем в локальных координатах,
-    // где +X — направление распространения волны, Y — фронт волны.
-    const wave = this.scene.add.graphics().setPosition(x, y).setRotation(angle).setDepth(4);
-
-    const edgeNoise: number[] = [];
-    for (let i = 0; i <= SEGMENTS; i++) {
-      edgeNoise.push((Math.random() - 0.5) * 2);
+    const crests: Phaser.GameObjects.Image[] = [];
+    for (let k = 0; k < 3; k++) {
+      const crest = acquireFxImage(this.scene, "fx_wave_crest", x, y, 4.2 + k * 0.02);
+      crest
+        .setTint(k === 0 ? trailColor : k === 1 ? crestColor : foamColor)
+        .setRotation(angle)
+        .setAlpha(0.95)
+        .setScale(0.5, Math.max(0.5, width / 110));
+      crests.push(crest);
     }
 
-    // Случайные фазы гребней, чтобы волны не были одинаковыми.
-    const ribbonPhases: number[] = [];
-    for (let i = 0; i < RIBBON_COUNT; i++) {
-      ribbonPhases.push(Math.random() * Math.PI * 2);
-    }
-
-    interface FoamParticle {
-      t0: number;
-      side: number;
-      speed: number;
-      size: number;
-      phase: number;
-    }
-    const foamParticles: FoamParticle[] = [];
-    for (let i = 0; i < 34; i++) {
-      foamParticles.push({
-        t0: Math.random(),
-        side: (Math.random() - 0.5) * 1.9,
-        speed: 0.28 + Math.random() * 0.55,
-        size: 1.3 + Math.random() * 2.3,
-        phase: Math.random() * Math.PI * 2,
+    const drops: WaveDrop[] = [];
+    for (let i = 0; i < 12; i++) {
+      const drop = acquireFxImage(this.scene, "fx_spark", x, y, 4.3);
+      drop
+        .setTint(i % 2 === 0 ? foamColor : crestColor)
+        .setRotation(angle)
+        .setAlpha(0.95)
+        .setScale(0.85);
+      drops.push({
+        img: drop,
+        tStart: (i / 12) * 0.35,
+        lateralDir: (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 5) * 0.16),
+        speedMult: 0.72 + (i % 4) * 0.14,
+        arcAmp: 12 + (i % 3) * 8,
       });
     }
 
-    let progress = 0;
-    let elapsed = 0;
-    let fading = false;
-    let timer: Phaser.Time.TimerEvent | null = null;
-
-    const fillPoly = (pts: [number, number][], color: number, alpha: number) => {
-      if (pts.length < 3 || alpha <= 0.01) return;
-      wave.fillStyle(color, alpha);
-      wave.beginPath();
-      wave.moveTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i < pts.length; i++) {
-        wave.lineTo(pts[i][0], pts[i][1]);
-      }
-      wave.closePath();
-      wave.fillPath();
-    };
-
-    const drawWave = () => {
-      wave.clear();
-      if (progress <= 0.01) return;
-
-      const maxExtent = Math.min(1, progress);
-      const halfMax = (baseWidth + (maxWidth - baseWidth) * maxExtent) / 2;
-      // Полупрозрачный след-конус позади гребней.
-      fillPoly(
-        [
-          [0, 0],
-          [length * maxExtent, -halfMax * 0.92],
-          [length * maxExtent, halfMax * 0.92],
-        ],
-        deepColor,
-        0.2,
-      );
-
-      // ── Волны Герстнера: острые гребни, плоские ложбины ──
-      interface Ribbon {
-        u: number;
-        index: number;
-      }
-      const ribbons: Ribbon[] = [];
-      for (let k = 0; k < RIBBON_COUNT; k++) {
-        let u = (elapsed * 0.00095 + k / RIBBON_COUNT + ribbonPhases[k] / (Math.PI * 2)) % 1;
-        if (u < 0) u += 1;
-        u *= maxExtent;
-        ribbons.push({ u, index: k });
-      }
-      // Дальние гребни рисуем первыми, ближние — поверх.
-      ribbons.sort((a, b) => b.u - a.u);
-
-      for (const ribbon of ribbons) {
-        const u = ribbon.u;
-        const alpha = Math.min(1, u / 0.06) * Math.min(1, (1 - u) / 0.12);
-        if (alpha <= 0.03) continue;
-
-        const headX = length * u;
-        const halfW = (baseWidth + (maxWidth - baseWidth) * u) / 2;
-        const amp = 4 + halfW * 0.19;
-        const thickBase = 5 + halfW * 0.22;
-        const wavePhase = elapsed * 0.0065 + ribbonPhases[ribbon.index];
-
-        const front: number[] = [];
-        const backDeep: number[] = [];
-        const backMid: number[] = [];
-        const backBright: number[] = [];
-        const backCrest: number[] = [];
-        const cusps: number[] = [];
-        const envs: number[] = [];
-
-        for (let i = 0; i <= SEGMENTS; i++) {
-          const s = -1 + (i / SEGMENTS) * 2;
-          const env = Math.pow(Math.max(0, 1 - s * s), 0.58);
-          const theta = s * Math.PI * 2.2 + wavePhase;
-          const sinT = Math.sin(theta);
-          // Трохоидальная функция Герстнера: гребень острый (sin^3),
-          // ложбина плоская и пологая.
-          const crestSharp = Math.pow(Math.max(0, sinT), 3);
-          const troughFlat = Math.min(0, sinT) * 0.35;
-          const gerstner = (crestSharp + troughFlat) * amp * (0.4 + 0.6 * env);
-          const fanBulge = env * (5 + halfW * 0.09);
-          const fx = headX + fanBulge + gerstner + env * edgeNoise[i] * 1.5;
-          const thick = thickBase * env * (0.82 + crestSharp * 0.95);
-
-          front.push(fx);
-          backDeep.push(fx - thick * 1.55);
-          backMid.push(fx - thick);
-          backBright.push(fx - thick * 0.56);
-          backCrest.push(fx - thick * 0.2);
-          cusps.push(crestSharp);
-          envs.push(env);
-        }
-
-        const ly = (i: number) => (-1 + (i / SEGMENTS) * 2) * halfW;
-
-        for (let i = 0; i < SEGMENTS; i++) {
-          const y1 = ly(i);
-          const y2 = ly(i + 1);
-          // Тень-подошва волны.
-          fillPoly(
-            [
-              [front[i], y1],
-              [front[i + 1], y2],
-              [backDeep[i + 1], y2],
-              [backDeep[i], y1],
-            ],
-            deepColor,
-            alpha * 0.55,
-          );
-          // Основное тело.
-          fillPoly(
-            [
-              [front[i], y1],
-              [front[i + 1], y2],
-              [backMid[i + 1], y2],
-              [backMid[i], y1],
-            ],
-            midColor,
-            alpha * 0.92,
-          );
-          // Светлая передняя грань.
-          fillPoly(
-            [
-              [front[i], y1],
-              [front[i + 1], y2],
-              [backBright[i + 1], y2],
-              [backBright[i], y1],
-            ],
-            brightColor,
-            alpha * 0.78,
-          );
-          // Пенистый гребень Герстнера.
-          fillPoly(
-            [
-              [front[i], y1],
-              [front[i + 1], y2],
-              [backCrest[i + 1], y2],
-              [backCrest[i], y1],
-            ],
-            crestColor,
-            alpha * 0.95,
-          );
-        }
-
-        // Барашки пены на острых вершинах гребня + сбегающие струйки.
-        for (let i = 0; i <= SEGMENTS; i++) {
-          if (cusps[i] < 0.2 || envs[i] < 0.25) continue;
-          const y = ly(i);
-          const fx = front[i];
-          const dotR = 1.3 + cusps[i] * 2.2;
-          wave.fillStyle(foamColor, alpha * (0.65 + cusps[i] * 0.35));
-          wave.fillCircle(fx - 1.5, y, dotR);
-          wave.fillStyle(sparkleColor, alpha * 0.8);
-          wave.fillCircle(fx - 1.5 - dotR * 0.3, y - dotR * 0.3, dotR * 0.45);
-          // Пенная дорожка, стекающая с гребня назад.
-          wave.fillStyle(foamColor, alpha * 0.5);
-          wave.fillEllipse(fx - 5 - dotR * 2.4, y + Math.sin(wavePhase + i) * 1.8, dotR * 3.4, dotR * 1.1);
-        }
-
-        // Передний край — тонкая яркая кромка с «заострёнными» выступами.
-        for (let i = 0; i < SEGMENTS; i++) {
-          if (cusps[i] > 0.28 && cusps[i + 1] > 0.28) {
-            const y1 = ly(i);
-            const y2 = ly(i + 1);
-            wave.lineStyle(1.4, sparkleColor, alpha * 0.75);
-            wave.lineBetween(front[i] - 0.5, y1, front[i + 1] - 0.5, y2);
-          }
-        }
-      }
-
-      // ── Пенящиеся струи и пузырьки, текущие вдоль волны ──
-      for (const fp of foamParticles) {
-        const foamT = ((fp.t0 + elapsed * 0.001 * fp.speed) % 1) * maxExtent;
-        if (foamT < 0.07) continue;
-
-        const wHere = baseWidth + (maxWidth - baseWidth) * foamT;
-        const lx = length * foamT;
-        const ly = fp.side * wHere * 0.35;
-        const jump = Math.sin(elapsed * 0.008 + fp.phase) * 2;
-        const foamAlpha = Math.sin(foamT * Math.PI) * 0.72;
-        if (foamAlpha < 0.12) continue;
-
-        // Вытянутые вдоль движения пенные штрихи.
-        wave.fillStyle(foamColor, foamAlpha);
-        wave.fillEllipse(lx, ly, fp.size * 3, fp.size * 1.15);
-        wave.fillStyle(sparkleColor, foamAlpha * 0.85);
-        wave.fillCircle(lx - fp.size * 1.5, ly + jump, fp.size * 0.6);
-        wave.fillStyle(foamColor, foamAlpha * 0.55);
-        wave.fillCircle(lx - fp.size * 3.2, ly - jump, fp.size * 0.42);
-      }
-
-      // ── Пузыри по краям фронта ──
-      for (let i = 1; i < SEGMENTS; i += 2) {
-        const u = i / SEGMENTS;
-        if (u >= maxExtent) break;
-        const wHere = baseWidth + (maxWidth - baseWidth) * u;
-        const lx = length * u;
-        const a = 0.6 * Math.min(1, u / 0.08);
-        if (a < 0.12) continue;
-        const e = edgeNoise[i] * wHere * 0.12;
-        wave.fillStyle(foamColor, a * 0.7);
-        wave.fillCircle(lx, -wHere * 0.42 + e, 2 + (edgeNoise[i] + 1) * 1.4);
-        wave.fillStyle(foamColor, a * 0.5);
-        wave.fillCircle(lx, wHere * 0.42 + e * 0.5, 2 + (edgeNoise[i + 1] + 1) * 1.4);
-      }
-    };
-
-    timer = this.scene.time.addEvent({
-      delay: 16,
-      loop: true,
-      callback: () => {
-        elapsed += 16;
-        if (!fading && progress < 1) progress = Math.min(1, progress + 0.06);
-
-        if (elapsed >= 700 && !fading) {
-          fading = true;
-          this.scene.tweens.add({
-            targets: wave,
-            alpha: 0,
-            duration: 500,
-            onComplete: () => {
-              if (timer) {
-                timer.destroy();
-                timer = null;
-              }
-              wave.destroy();
-            },
-          });
-        }
-        drawWave();
-      },
+    this.activeWaves.push({
+      x,
+      y,
+      cos,
+      sin,
+      perpX,
+      perpY,
+      length,
+      width,
+      angle,
+      isLava,
+      elapsed: 0,
+      duration: 620,
+      trail,
+      crests,
+      drops,
     });
+  }
 
-    // ── Брызги при вылете ──
-    for (let i = 0; i < 10; i++) {
-      this.scene.time.delayedCall(80 + i * 36, () => {
-        const foamAngle = angle + (Math.random() - 0.5) * 0.75;
-        const foamDist = length * (0.35 + Math.random() * 0.55);
-        const foamX = x + Math.cos(foamAngle) * foamDist;
-        const foamY = y + Math.sin(foamAngle) * foamDist;
+  private updateActiveWaves(deltaMs: number) {
+    for (let i = this.activeWaves.length - 1; i >= 0; i--) {
+      const w = this.activeWaves[i];
+      w.elapsed += deltaMs;
+      const p = w.elapsed / w.duration;
 
-        const foam = this.scene.add.graphics().setDepth(4);
-        foam.fillStyle(foamColor, 0.9);
-        foam.fillEllipse(0, 0, 5 + Math.random() * 4, 2.5 + Math.random() * 2);
-        foam.fillStyle(sparkleColor, 0.85);
-        foam.fillCircle(-1, -1, 1.2 + Math.random() * 1.2);
-        foam.setPosition(foamX, foamY);
-        foam.setRotation(foamAngle);
+      if (p >= 1) {
+        releaseFxImage(this.scene, w.trail);
+        for (let k = 0; k < w.crests.length; k++) {
+          releaseFxImage(this.scene, w.crests[k]);
+        }
+        for (let k = 0; k < w.drops.length; k++) {
+          releaseFxImage(this.scene, w.drops[k].img);
+        }
+        this.activeWaves[i] = this.activeWaves[this.activeWaves.length - 1];
+        this.activeWaves.pop();
+        continue;
+      }
 
-        this.scene.tweens.add({
-          targets: foam,
-          x: foamX + Math.cos(foamAngle) * (18 + Math.random() * 25),
-          y: foamY + Math.sin(foamAngle) * (18 + Math.random() * 25),
-          alpha: { from: 0.9, to: 0 },
-          scaleX: 0.5,
-          scaleY: 0.5,
-          duration: 420 + Math.random() * 220,
-          ease: "Quad.easeOut",
-          onComplete: () => foam.destroy(),
-        });
-      });
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const fade = p > 0.65 ? Math.max(0, 1 - (p - 0.65) / 0.35) : 1;
+      const headDist = w.length * easeOut;
+      const breath = 1 + Math.sin(p * Math.PI * 3) * 0.12;
+      const baseScaleY = Math.max(0.55, (w.width * breath) / 106);
+
+      // Светящийся шлейф волны за фронтом
+      w.trail
+        .setPosition(w.x + w.cos * headDist, w.y + w.sin * headDist)
+        .setScale(Math.max(0.25, headDist / 88), baseScaleY * 0.92)
+        .setAlpha(0.78 * fade);
+
+      // 3 процедурных гребня волны с лёгким сдвигом фазы
+      for (let k = 0; k < w.crests.length; k++) {
+        const lagDist = Math.max(0, headDist - k * 24);
+        const swell = Math.sin((p - k * 0.06) * Math.PI);
+        w.crests[k]
+          .setPosition(w.x + w.cos * lagDist, w.y + w.sin * lagDist)
+          .setScale(
+            0.72 + Math.max(0, swell) * 0.62 - k * 0.08,
+            baseScaleY * (1 - k * 0.1),
+          )
+          .setAlpha((0.96 - k * 0.1) * fade);
+      }
+
+      // Процедурные брызги / искры по бокам волны
+      for (let k = 0; k < w.drops.length; k++) {
+        const d = w.drops[k];
+        const localP = Math.max(0, Math.min(1, (p - d.tStart) / (1 - d.tStart)));
+        if (localP <= 0) {
+          d.img.setAlpha(0);
+          continue;
+        }
+        const dist = w.length * localP * d.speedMult;
+        const lat = d.lateralDir * (w.width * 0.45 * localP + Math.sin(localP * Math.PI) * d.arcAmp);
+        const px = w.x + w.cos * dist + w.perpX * lat;
+        const py = w.y + w.sin * dist + w.perpY * lat;
+        d.img
+          .setPosition(px, py)
+          .setAlpha(Math.sin(localP * Math.PI) * 0.95)
+          .setScale(0.9 - localP * 0.4, 0.55);
+      }
     }
+  }
+
+  private clearActiveWaves() {
+    for (let i = 0; i < this.activeWaves.length; i++) {
+      const w = this.activeWaves[i];
+      releaseFxImage(this.scene, w.trail);
+      for (let k = 0; k < w.crests.length; k++) {
+        releaseFxImage(this.scene, w.crests[k]);
+      }
+      for (let k = 0; k < w.drops.length; k++) {
+        releaseFxImage(this.scene, w.drops[k].img);
+      }
+    }
+    this.activeWaves.length = 0;
   }
 
   /** Трещины на земле от удара (Молот/Король гномов). */
@@ -867,116 +755,53 @@ export class EnemyManager {
     const isGnome = kind === "gnome";
     const color = isGnome ? 0x66ccff : 0xcc8844;
     const bright = isGnome ? 0xaaddff : 0xffcc66;
-    const visualRadius = radius * 1.3; // трещины уходят на 30% дальше радиуса скилла
+    const visualRadius = radius * 1.3;
 
-    // ── 1. Центральная вспышка ──
-    const flash = this.scene.add.graphics().setPosition(x, y).setDepth(4);
-    flash.fillStyle(0xffffff, 0.95);
-    flash.fillCircle(0, 0, radius * 0.6);
+    const flash = acquireFxImage(this.scene, "fx_circle", x, y, 4);
+    const fScale = (radius * 0.6) / 30;
+    flash.setAlpha(0.95).setScale(fScale);
     this.scene.tweens.add({
       targets: flash,
-      scale: 1.6,
+      scale: fScale * 1.6,
       alpha: 0,
       duration: 300,
-      onComplete: () => flash.destroy(),
+      onComplete: () => releaseFxImage(this.scene, flash),
     });
 
-    // ── 2. Ударное кольцо ──
-    const ring = this.scene.add.graphics().setPosition(x, y).setDepth(4);
-    ring.lineStyle(3, bright, 0.9);
-    ring.strokeCircle(0, 0, radius * 0.6);
+    const ring = acquireFxImage(this.scene, "fx_ring", x, y, 4);
+    const rScale = (radius * 0.6) / 28;
+    ring.setTint(bright).setAlpha(0.9).setScale(rScale);
     this.scene.tweens.add({
       targets: ring,
-      scale: 2.5,
+      scale: rScale * 2.5,
       alpha: 0,
       duration: 500,
-      onComplete: () => ring.destroy(),
+      onComplete: () => releaseFxImage(this.scene, ring),
     });
 
-    // ── 3. Разломы-трещины (зигзаг + ответвления) ──
-    const cracks = this.scene.add.graphics().setPosition(x, y).setDepth(4);
+    const cracks = acquireFxImage(this.scene, "fx_cracks", x, y, 4);
+    const crackScale = visualRadius / 56;
+    cracks
+      .setTint(color)
+      .setAlpha(0.95)
+      .setRotation(Math.random() * Math.PI * 2)
+      .setScale(crackScale, crackScale * 0.72);
+    this.scene.tweens.add({
+      targets: cracks,
+      alpha: 0,
+      duration: 700,
+      delay: 200,
+      onComplete: () => releaseFxImage(this.scene, cracks),
+    });
 
-    const crackCount = 7 + Math.floor(Math.random() * 3); // 7–9 основных
-
-    for (let i = 0; i < crackCount; i++) {
-      const baseAngle =
-        (i / crackCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-      const segments = 6 + Math.floor(Math.random() * 3); // 4–6 изломов
-
-      let cx = Math.cos(baseAngle) * (4 + Math.random() * 8);
-      let cy = Math.sin(baseAngle) * (4 + Math.random() * 8) * 0.6;
-      let angle = baseAngle;
-
-      for (let s = 0; s < segments; s++) {
-        const t = s / segments;
-        const segLen = (visualRadius / segments) * (0.7 + Math.random() * 0.6);
-
-        // Мягко возвращаем к «наружу» + зигзаг
-        angle += (baseAngle - angle) * 0.15 + (Math.random() - 0.5) * 0.6;
-
-        const nx = cx + Math.cos(angle) * segLen;
-        const ny = cy + Math.sin(angle) * segLen * 0.6;
-
-        // Толщина убывает: 4 → 1
-        const thickness = Math.max(1, 4 - t * 3);
-        cracks.lineStyle(thickness, color, 0.95);
-        cracks.beginPath();
-        cracks.moveTo(cx, cy);
-        cracks.lineTo(nx, ny);
-        cracks.strokePath();
-
-        // Яркая «горячая» жилка внутри трещины (только в первой половине)
-        if (t < 0.6) {
-          cracks.lineStyle(1, bright, 0.7 * (1 - t));
-          cracks.beginPath();
-          cracks.moveTo(cx, cy);
-          cracks.lineTo(nx, ny);
-          cracks.strokePath();
-        }
-
-        // Ответвление в сторону (не от каждой трещины, 40% шанс на сегмент)
-        if (s > 0 && s < segments - 1 && Math.random() < 0.4) {
-          const branchAngle = angle + (Math.random() - 0.5) * 1.4;
-          const branchLen = segLen * (0.4 + Math.random() * 0.4);
-          const bx = nx + Math.cos(branchAngle) * branchLen;
-          const by = ny + Math.sin(branchAngle) * branchLen * 0.6;
-          cracks.lineStyle(Math.max(1, thickness - 1), color, 0.85);
-          cracks.beginPath();
-          cracks.moveTo(nx, ny);
-          cracks.lineTo(bx, by);
-          cracks.strokePath();
-        }
-
-        cx = nx;
-        cy = ny;
-      }
-    }
-
-    // ── 4. Мелкая «паутинка» между основными ──
-    for (let i = 0; i < crackCount * 2; i++) {
-      const baseAngle = Math.random() * Math.PI * 2;
-      const startDist = radius * (0.2 + Math.random() * 0.5);
-      const segLen = radius * (0.15 + Math.random() * 0.2);
-      const sx = Math.cos(baseAngle) * startDist;
-      const sy = Math.sin(baseAngle) * startDist * 0.6;
-      const endAngle = baseAngle + (Math.random() - 0.5) * 1.2;
-      const ex = sx + Math.cos(endAngle) * segLen;
-      const ey = sy + Math.sin(endAngle) * segLen * 0.6;
-
-      cracks.lineStyle(1, color, 0.7);
-      cracks.beginPath();
-      cracks.moveTo(sx, sy);
-      cracks.lineTo(ex, ey);
-      cracks.strokePath();
-    }
-
-    // ── 5. Осколки разлетаются ──
     for (let i = 0; i < 10; i++) {
       const angle = Math.random() * Math.PI * 2;
       const dist = visualRadius * (0.4 + Math.random() * 0.6);
-      const debris = this.scene.add.graphics().setPosition(x, y).setDepth(16);
-      debris.fillStyle(color, 0.9);
-      debris.fillCircle(0, 0, 1.5 + Math.random() * 1.5);
+      const debris = acquireFxImage(this.scene, "fx_spark", x, y, 16);
+      debris
+        .setTint(color)
+        .setAlpha(0.9)
+        .setScale(0.35 + Math.random() * 0.25);
       this.scene.tweens.add({
         targets: debris,
         x: x + Math.cos(angle) * dist,
@@ -984,112 +809,80 @@ export class EnemyManager {
         alpha: 0,
         duration: 400 + Math.random() * 300,
         ease: "Quad.easeOut",
-        onComplete: () => debris.destroy(),
+        onComplete: () => releaseFxImage(this.scene, debris),
       });
     }
-
-    // ── 6. Плавное затухание ──
-    this.scene.tweens.add({
-      targets: cracks,
-      alpha: 0,
-      duration: 700,
-      delay: 200,
-      onComplete: () => cracks.destroy(),
-    });
   }
 
   /** Разлёт снежинок (Глыба льда — 5 волн). */
   public spawnSnowBurst(x: number, y: number, radius: number) {
-    const FLAKE_COUNT = 36;
-    const FLAKE_SIZE = 7; // длина луча (было 4)
+    const FLAKE_COUNT = 24;
 
     for (let i = 0; i < FLAKE_COUNT; i++) {
       const angle = (i / FLAKE_COUNT) * Math.PI * 2 + Math.random() * 0.2;
       const dist = radius * (0.2 + Math.random() * 1);
       const wx = x + Math.cos(angle) * dist;
       const wy = y + Math.sin(angle) * dist * 0.6;
-      const flake = this.scene.add.graphics().setPosition(wx, wy).setDepth(16);
-      flake.lineStyle(2, 0xaaddff, 1);
-
-      const s = FLAKE_SIZE;
-      flake.beginPath();
-      flake.moveTo(-s, 0);
-      flake.lineTo(s, 0);
-      flake.moveTo(0, -s);
-      flake.lineTo(0, s);
-      flake.moveTo(-s * 0.7, -s * 0.7);
-      flake.lineTo(s * 0.7, s * 0.7);
-      flake.moveTo(-s * 0.7, s * 0.7);
-      flake.lineTo(s * 0.7, -s * 0.7);
-      flake.strokePath();
-
-      flake.fillStyle(0xffffff, 0.95);
-      flake.fillCircle(0, 0, 2.5);
+      const flake = acquireFxImage(this.scene, "fx_snowflake", wx, wy, 16);
+      flake.setTint(0xaaddff).setScale(1.1);
 
       this.scene.tweens.add({
         targets: flake,
-        scale: 1.6,
+        scale: 1.8,
         alpha: 0,
         angle: 180,
         duration: 700,
-        delay: i * 15,
+        delay: i * 18,
         ease: "Quad.easeOut",
-        onComplete: () => flake.destroy(),
+        onComplete: () => releaseFxImage(this.scene, flake),
       });
     }
   }
 
   /** Электричество расходится от башни (Шаровая молния). */
   public spawnElectricBurst(x: number, y: number, radius: number) {
-    const g = this.scene.add.graphics().setPosition(x, y).setDepth(16);
+    const bolts: Phaser.GameObjects.Image[] = [];
     for (let i = 0; i < 6; i++) {
       const angle = (i / 6) * Math.PI * 2 + Math.random() * 0.4;
       const len = radius * (0.7 + Math.random() * 0.3);
-      g.lineStyle(2, 0x44ddff, 0.95);
-      g.beginPath();
-      g.moveTo(0, 0);
-      for (let s = 1; s <= 4; s++) {
-        const t = s / 4;
-        const jitter = (Math.random() - 0.5) * 15;
-        const nx =
-          Math.cos(angle) * len * t + Math.cos(angle + Math.PI / 2) * jitter;
-        const ny =
-          Math.sin(angle) * len * t + Math.sin(angle + Math.PI / 2) * jitter;
-        g.lineTo(nx, ny);
-      }
-      g.strokePath();
+      const seg = acquireFxImage(
+        this.scene,
+        "white_px",
+        x + Math.cos(angle) * (len * 0.5),
+        y + Math.sin(angle) * (len * 0.5),
+        16,
+      );
+      seg.setTint(0x44ddff).setAlpha(0.95).setDisplaySize(len, 2.5).setRotation(angle);
+      bolts.push(seg);
     }
     this.scene.tweens.add({
-      targets: g,
+      targets: bolts,
       alpha: 0,
-      scale: 1.2,
-      duration: 400,
-      onComplete: () => g.destroy(),
+      duration: 380,
+      onComplete: () => {
+        for (let i = 0; i < bolts.length; i++) releaseFxImage(this.scene, bolts[i]);
+      },
     });
   }
 
   /** Взрыв пузыря крови (Король вампиров). */
   public spawnBloodBubble(x: number, y: number, radius: number) {
-    const bubble = this.scene.add.graphics().setPosition(x, y).setDepth(14);
-    bubble.fillStyle(0xaa0000, 0.9);
-    bubble.fillCircle(0, 0, radius * 0.3);
-    bubble.fillStyle(0xff2222, 0.7);
-    bubble.fillCircle(-radius * 0.1, -radius * 0.1, radius * 0.15);
+    const bubble = acquireFxImage(this.scene, "fx_circle", x, y, 14);
+    const bScale = (radius * 0.3) / 30;
+    bubble.setTint(0xaa0000).setAlpha(0.9).setScale(bScale);
     this.scene.tweens.add({
       targets: bubble,
-      scale: 2,
+      scale: bScale * 2,
       alpha: 0,
       duration: 700,
-      onComplete: () => bubble.destroy(),
+      onComplete: () => releaseFxImage(this.scene, bubble),
     });
 
     for (let i = 0; i < 12; i++) {
       const angle = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
       const dist = radius * (0.8 + Math.random() * 0.5);
-      const drop = this.scene.add.graphics().setPosition(x, y).setDepth(15);
-      drop.enableFilters().filters!.external.addMask(this.scene.pathMaskSource);
-      drop.fillStyle(0xdd0000, 1);
-      drop.fillCircle(0, 0, 3);
+      const drop = acquireFxImage(this.scene, "fx_spark", x, y, 15);
+      drop.setTint(0xdd0000).setScale(0.5);
       this.scene.tweens.add({
         targets: drop,
         x: x + Math.cos(angle) * dist,
@@ -1097,7 +890,7 @@ export class EnemyManager {
         alpha: 0,
         duration: 500 + Math.random() * 300,
         ease: "Quad.easeOut",
-        onComplete: () => drop.destroy(),
+        onComplete: () => releaseFxImage(this.scene, drop),
       });
     }
   }
@@ -1110,69 +903,153 @@ export class EnemyManager {
     y2: number,
     color: number,
   ) {
-    const beam = this.scene.add.graphics().setDepth(16);
-    beam.lineStyle(4, color, 0.95);
-    beam.beginPath();
-    beam.moveTo(x1, y1);
-    beam.lineTo(x2, y2);
-    beam.strokePath();
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) return;
+    const beam = acquireFxImage(
+      this.scene,
+      "white_px",
+      (x1 + x2) / 2,
+      (y1 + y2) / 2,
+      16,
+    );
+    beam
+      .setTint(color)
+      .setAlpha(0.95)
+      .setDisplaySize(len, 4)
+      .setRotation(Math.atan2(dy, dx));
     this.scene.tweens.add({
       targets: beam,
       alpha: 0,
       duration: 400,
-      onComplete: () => beam.destroy(),
+      onComplete: () => releaseFxImage(this.scene, beam),
     });
   }
 
   /** Столб света над мобом (Король душ). */
   public spawnLightPillar(x: number, y: number, color: number = 0xffffcc) {
-    const pillar = this.scene.add.graphics().setPosition(x, y).setDepth(15);
-    pillar.fillStyle(color, 0.85);
-    pillar.fillRect(-15, -200, 30, 200);
-    pillar.fillStyle(0xffffff, 0.5);
-    pillar.fillRect(-5, -200, 10, 200);
+    const pillar = acquireFxImage(this.scene, "white_px", x, y - 100, 15);
+    pillar.setTint(color).setAlpha(0.85).setDisplaySize(30, 200);
     this.scene.tweens.add({
       targets: pillar,
       alpha: 0,
-      scaleX: 1.6,
+      scaleX: pillar.scaleX * 1.6,
       duration: 500,
-      onComplete: () => pillar.destroy(),
+      onComplete: () => releaseFxImage(this.scene, pillar),
     });
   }
 
   /** Молния с неба в моба (Магическая статуя). */
   public spawnLightningStrike(x: number, y: number) {
-    const lightning = this.scene.add.graphics().setDepth(17);
     const startX = x + (Math.random() - 0.5) * 20;
     const startY = y - 220;
-    lightning.lineStyle(3, 0xffff44, 1);
-    lightning.beginPath();
-    lightning.moveTo(startX, startY);
-    for (let i = 1; i <= 6; i++) {
-      const t = i / 6;
-      lightning.lineTo(
-        startX + (x - startX) * t + (Math.random() - 0.5) * 20,
-        startY + (y - startY) * t,
-      );
+    const midX = (startX + x) / 2 + (Math.random() - 0.5) * 18;
+    const midY = (startY + y) / 2;
+    const segs: Phaser.GameObjects.Image[] = [];
+    for (const [x1, y1, x2, y2] of [
+      [startX, startY, midX, midY],
+      [midX, midY, x, y],
+    ]) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      const seg = acquireFxImage(this.scene, "white_px", (x1 + x2) / 2, (y1 + y2) / 2, 17);
+      seg.setTint(0xffff44).setDisplaySize(len, 3).setRotation(Math.atan2(dy, dx));
+      segs.push(seg);
     }
-    lightning.strokePath();
     this.scene.tweens.add({
-      targets: lightning,
+      targets: segs,
       alpha: 0,
       duration: 300,
-      onComplete: () => lightning.destroy(),
+      onComplete: () => {
+        for (let i = 0; i < segs.length; i++) releaseFxImage(this.scene, segs[i]);
+      },
     });
 
-    const flash = this.scene.add.graphics().setPosition(x, y).setDepth(17);
-    flash.fillStyle(0xffffff, 1);
-    flash.fillCircle(0, 0, 16);
+    const flash = acquireFxImage(this.scene, "fx_circle", x, y, 17);
+    flash.setScale(16 / 30);
     this.scene.tweens.add({
       targets: flash,
-      scale: 2,
+      scale: (16 / 30) * 2,
       alpha: 0,
       duration: 300,
-      onComplete: () => flash.destroy(),
+      onComplete: () => releaseFxImage(this.scene, flash),
     });
+  }
+
+  /** «Божественная кара» — багровая молния с неба в башню (режим Безумие). */
+  public spawnDivineRetributionStrike(x: number, y: number) {
+    const startX = x + (Math.random() - 0.5) * 24;
+    const startY = y - 280;
+    const mid1X = (startX + x) * 0.5 + (Math.random() - 0.5) * 28;
+    const mid1Y = startY + (y - startY) * 0.36;
+    const mid2X = (mid1X + x) * 0.5 + (Math.random() - 0.5) * 22;
+    const mid2Y = startY + (y - startY) * 0.72;
+
+    const segs: Phaser.GameObjects.Image[] = [];
+    const pts = [
+      [startX, startY, mid1X, mid1Y],
+      [mid1X, mid1Y, mid2X, mid2Y],
+      [mid2X, mid2Y, x, y],
+    ];
+    for (let i = 0; i < pts.length; i++) {
+      const [x1, y1, x2, y2] = pts[i];
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      const outer = acquireFxImage(
+        this.scene,
+        "white_px",
+        (x1 + x2) / 2,
+        (y1 + y2) / 2,
+        24.9,
+      );
+      outer.setTint(0xff3322).setDisplaySize(len, 7).setRotation(ang).setAlpha(0.85);
+      const core = acquireFxImage(
+        this.scene,
+        "white_px",
+        (x1 + x2) / 2,
+        (y1 + y2) / 2,
+        25,
+      );
+      core.setTint(0xfff1a8).setDisplaySize(len, 2.5).setRotation(ang);
+      segs.push(outer, core);
+    }
+
+    this.scene.tweens.add({
+      targets: segs,
+      alpha: 0,
+      duration: 420,
+      ease: "Quad.easeOut",
+      onComplete: () => {
+        for (let i = 0; i < segs.length; i++) releaseFxImage(this.scene, segs[i]);
+      },
+    });
+
+    const ring = acquireFxImage(this.scene, "fx_ring", x, y, 25);
+    ring.setTint(0xff4422).setScale(0.35);
+    this.scene.tweens.add({
+      targets: ring,
+      scale: 1.55,
+      alpha: 0,
+      duration: 450,
+      ease: "Quad.easeOut",
+      onComplete: () => releaseFxImage(this.scene, ring),
+    });
+
+    const flash = acquireFxImage(this.scene, "fx_circle", x, y, 25);
+    flash.setTint(0xffcc55).setScale(0.9).setAlpha(0.95);
+    this.scene.tweens.add({
+      targets: flash,
+      scale: 1.9,
+      alpha: 0,
+      duration: 340,
+      onComplete: () => releaseFxImage(this.scene, flash),
+    });
+
+    this.scene.cameras.main.shake(140, 0.003);
   }
 
   /** Разлёт капель крови (Высший демон). */
@@ -1180,9 +1057,8 @@ export class EnemyManager {
     for (let i = 0; i < 8; i++) {
       const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.5;
       const dist = 30 + Math.random() * 30;
-      const drop = this.scene.add.graphics().setPosition(x, y).setDepth(17);
-      drop.fillStyle(0xcc0000, 1);
-      drop.fillCircle(0, 0, 2 + Math.random() * 2);
+      const drop = acquireFxImage(this.scene, "fx_spark", x, y, 17);
+      drop.setTint(0xcc0000).setScale(0.35 + Math.random() * 0.35);
       this.scene.tweens.add({
         targets: drop,
         x: x + Math.cos(angle) * dist,
@@ -1190,145 +1066,38 @@ export class EnemyManager {
         alpha: 0,
         duration: 400 + Math.random() * 300,
         ease: "Quad.easeOut",
-        onComplete: () => drop.destroy(),
+        onComplete: () => releaseFxImage(this.scene, drop),
       });
     }
   }
 
-  /** Корни оплетают моба (Мировое древо). */
-  public spawnRootEntangle(x: number, y: number, duration: number) {
-    const ROOT_COUNT = 9;
-    const SEGMENTS = 10;
-    const GROUND_Y_OFFSET = 12; // корни выползают снизу (из «земли»)
-
-    interface RootData {
-      baseAngle: number;
-      endAngleOffset: number;
-      wobbleAmp: number;
-      wobbleFreq: number;
-      phase: number;
-      thickness: number;
-      branchSide: number;
-    }
-
-    // Параметры корней — ОДИН РАЗ, чтобы извивы не прыгали каждый кадр
-    const rootData: RootData[] = [];
-    for (let i = 0; i < ROOT_COUNT; i++) {
-      const baseAngle =
-        (i / ROOT_COUNT) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-      rootData.push({
-        baseAngle,
-        endAngleOffset: (Math.random() - 0.5) * 1.0,
-        wobbleAmp: 5 + Math.random() * 4, // сила змеиности
-        wobbleFreq: 3 + Math.random() * 1.5, // частота извивов
-        phase: Math.random() * Math.PI * 2,
-        thickness: 2.5 + Math.random() * 1.5,
-        branchSide: Math.random() < 0.5 ? 1 : -1,
+  /** Всплеск земли и листвы при прорастании корней Мирового древа. */
+  public spawnRootBurst(x: number, y: number, mobScale: number = 1) {
+    const s = Math.max(0.85, mobScale);
+    for (let i = 0; i < 4; i++) {
+      const ang = -Math.PI * 0.15 - (i / 3) * Math.PI * 0.7;
+      const dist = (18 + Math.random() * 14) * s;
+      const particle = acquireFxImage(
+        this.scene,
+        i % 2 === 0 ? "root_leaf_0" : "fx_spark",
+        x + (Math.random() - 0.5) * 14,
+        y + 14 * s,
+        19.5,
+      );
+      particle
+        .setTint(i % 2 === 0 ? 0xffffff : 0x7a4c27)
+        .setScale((i % 2 === 0 ? 0.65 : 0.75) * s)
+        .setAlpha(0.95);
+      this.scene.tweens.add({
+        targets: particle,
+        x: particle.x + Math.cos(ang) * dist,
+        y: particle.y + Math.sin(ang) * dist,
+        alpha: 0,
+        duration: 320 + i * 35,
+        ease: "Quad.easeOut",
+        onComplete: () => releaseFxImage(this.scene, particle),
       });
     }
-
-    const roots = this.scene.add.graphics().setPosition(x, y).setDepth(16);
-    const progress = { value: 0 };
-
-    this.scene.tweens.add({
-      targets: progress,
-      value: 1,
-      duration: 600,
-      ease: "Quad.easeOut",
-      onUpdate: () => {
-        const p = progress.value;
-        roots.clear();
-
-        for (const rd of rootData) {
-          const startDist = 30;
-          const endDist = 6;
-
-          // Строим полилинию из точек с извивами
-          const points: { x: number; y: number }[] = [];
-          for (let s = 0; s <= SEGMENTS; s++) {
-            const t = s / SEGMENTS;
-            const angle = rd.baseAngle + rd.endAngleOffset * t;
-            const dist = startDist + (endDist - startDist) * t;
-
-            // Извив перпендикулярно направлению корня
-            const perpX = -Math.sin(angle);
-            const perpY = Math.cos(angle);
-            const wobble =
-              Math.sin(t * rd.wobbleFreq * Math.PI + rd.phase) *
-              rd.wobbleAmp *
-              (1 - t); // у основания змеистость максимальна, у конца — затихает
-
-            // Корень растёт из земли: старт ниже, конец — на уровне моба
-            const yOffset = GROUND_Y_OFFSET * (1 - t);
-
-            const px = Math.cos(angle) * dist + perpX * wobble;
-            const py =
-              Math.sin(angle) * dist * 0.6 + perpY * wobble * 0.6 + yOffset;
-
-            points.push({ x: px, y: py });
-          }
-
-          const maxIdx = Math.floor(SEGMENTS * p);
-
-          // ── Основной корень (толстый у земли → тонкий на конце) ──
-          for (let s = 0; s < maxIdx; s++) {
-            const p1 = points[s];
-            const p2 = points[s + 1];
-            const t = s / SEGMENTS;
-            const thickness = Math.max(1, rd.thickness * (1 - t * 0.6));
-            roots.lineStyle(thickness, 0x5a3a1e, 0.95);
-            roots.beginPath();
-            roots.moveTo(p1.x, p1.y);
-            roots.lineTo(p2.x, p2.y);
-            roots.strokePath();
-          }
-
-          // ── Мох/зелёный блик вдоль передней части корня ──
-          for (let s = 0; s < maxIdx; s++) {
-            const p1 = points[s];
-            const p2 = points[s + 1];
-            const t = s / SEGMENTS;
-            if (t > 0.7) break;
-            roots.lineStyle(0.8, 0x88cc66, 0.5 * (1 - t));
-            roots.beginPath();
-            roots.moveTo(p1.x, p1.y);
-            roots.lineTo(p2.x, p2.y);
-            roots.strokePath();
-          }
-
-          // ── Мелкие ответвления (растут вместе с основным корнем) ──
-          for (let s = 2; s < maxIdx; s += 2) {
-            const bp = points[s];
-            const t = s / SEGMENTS;
-            const branchLen = 6 * (1 - t) * Math.min(1, (p - s / SEGMENTS) * 2);
-            if (branchLen < 1) continue;
-
-            const branchAngle =
-              rd.baseAngle +
-              rd.endAngleOffset * t +
-              rd.branchSide * (Math.PI / 3 + (s % 2) * 0.3);
-            const bex = bp.x + Math.cos(branchAngle) * branchLen;
-            const bey = bp.y + Math.sin(branchAngle) * branchLen * 0.6;
-
-            roots.lineStyle(1, 0x5a3a1e, 0.85);
-            roots.beginPath();
-            roots.moveTo(bp.x, bp.y);
-            roots.lineTo(bex, bey);
-            roots.strokePath();
-          }
-        }
-      },
-      onComplete: () => {
-        // Держим корни на мобе `duration` миллисекунд, плавно убираем в конце
-        this.scene.tweens.add({
-          targets: roots,
-          alpha: 0,
-          duration: 400,
-          delay: Math.max(0, duration - 400),
-          onComplete: () => roots.destroy(),
-        });
-      },
-    });
   }
 
   public spawnHeroStrike(x: number, y: number, damage: number) {
@@ -1452,53 +1221,45 @@ export class EnemyManager {
         bladeContainer.destroy();
 
         // Вспышка
-        const flash = this.scene.add.graphics().setPosition(x, y).setDepth(19);
-        flash.fillStyle(0xffffff, 1);
-        flash.fillCircle(0, 0, 22 * S);
-        flash.fillStyle(0xffcc44, 0.6);
-        flash.fillCircle(0, 0, 38 * S);
+        const flash = acquireFxImage(this.scene, "fx_circle", x, y, 19);
+        flash.setTint(0xffdd77).setScale((32 * S) / 30);
         this.scene.tweens.add({
           targets: flash,
-          scale: 2.2,
+          scale: ((32 * S) / 30) * 2.0,
           alpha: 0,
           duration: 300,
           ease: "Quad.easeOut",
-          onComplete: () => flash.destroy(),
+          onComplete: () => releaseFxImage(this.scene, flash),
         });
 
         // Искры
         for (let i = 0; i < 10; i++) {
           const angle = (i / 10) * Math.PI * 2 + Math.random() * 0.4;
-          const spark = this.scene.add
-            .graphics()
-            .setPosition(x, y)
-            .setDepth(20);
-          spark.fillStyle(i % 2 ? 0xffdd44 : 0xffffff, 1);
-          spark.fillCircle(0, 0, 2 + Math.random() * 2);
+          const spark = acquireFxImage(this.scene, "fx_spark", x, y, 20);
+          spark
+            .setTint(i % 2 ? 0xffdd44 : 0xffffff)
+            .setScale(0.35 + Math.random() * 0.35);
           this.scene.tweens.add({
             targets: spark,
             x: x + Math.cos(angle) * (40 + Math.random() * 35),
             y: y + Math.sin(angle) * (35 + Math.random() * 30),
             alpha: 0,
-            scale: 0.2,
+            scale: 0.15,
             duration: 400 + Math.random() * 250,
             ease: "Quad.easeOut",
-            onComplete: () => spark.destroy(),
+            onComplete: () => releaseFxImage(this.scene, spark),
           });
         }
 
-        // Текст
-        const txt = this.scene.add
-          .text(x, y - 40, `+${damage}!`, {
-            fontSize: "28px",
-            color: "#ffcc44",
-            fontStyle: "bold",
-            stroke: "#000000",
-            strokeThickness: 5,
-          })
-          .setOrigin(0.5)
-          .setDepth(20)
-          .setScale(0);
+        // Текст (пул BitmapText без аллокаций и Canvas2D)
+        const txt = acquireCritText(
+          this.scene,
+          x,
+          y - 40,
+          `+${damage}!`,
+          26,
+          0xffcc44,
+        ).setScale(0);
         this.scene.tweens.add({
           targets: txt,
           scale: 1,
@@ -1511,7 +1272,7 @@ export class EnemyManager {
               alpha: 0,
               duration: 700,
               ease: "Quad.easeOut",
-              onComplete: () => txt.destroy(),
+              onComplete: () => releaseCritText(this.scene, txt),
             });
           },
         });
@@ -1523,54 +1284,53 @@ export class EnemyManager {
 
   public spawnSoulCrit(x: number, y: number) {
     // 1. Фиолетовый столб света
-    const pillar = this.scene.add.graphics().setPosition(x, y).setDepth(15);
-    pillar.fillStyle(0xcc88ff, 0.85);
-    pillar.fillRect(-15, -200, 30, 200);
-    pillar.fillStyle(0xffffff, 0.5);
-    pillar.fillRect(-5, -200, 10, 200);
+    const pillar = acquireFxImage(this.scene, "white_px", x, y - 100, 15);
+    pillar.setTint(0xcc88ff).setAlpha(0.85).setDisplaySize(30, 200);
     this.scene.tweens.add({
       targets: pillar,
       alpha: 0,
-      scaleX: 1.6,
+      scaleX: pillar.scaleX * 1.6,
       duration: 600,
-      onComplete: () => pillar.destroy(),
+      onComplete: () => releaseFxImage(this.scene, pillar),
     });
 
     // 2. Души вылетают вверх
     for (let i = 0; i < 10; i++) {
       const offsetX = (Math.random() - 0.5) * 40;
       const offsetY = (Math.random() - 0.5) * 20;
-      const soul = this.scene.add
-        .graphics()
-        .setPosition(x + offsetX, y + offsetY)
-        .setDepth(16);
-      soul.fillStyle(0xddbbff, 0.9);
-      soul.fillCircle(0, 0, 6 + Math.random() * 3);
-      soul.fillStyle(0xffffff, 0.7);
-      soul.fillCircle(-1, -1, 2.5);
+      const soul = acquireFxImage(
+        this.scene,
+        "fx_soft_circle",
+        x + offsetX,
+        y + offsetY,
+        16,
+      );
+      soul
+        .setTint(0xddbbff)
+        .setAlpha(0.9)
+        .setScale((6 + Math.random() * 3) / 24);
       this.scene.tweens.add({
         targets: soul,
         y: y + offsetY - 80 - Math.random() * 40,
         x: x + offsetX + (Math.random() - 0.5) * 20,
         alpha: 0,
-        scale: 1.4,
+        scale: 0.45,
         duration: 700 + Math.random() * 300,
         delay: i * 40,
         ease: "Quad.easeOut",
-        onComplete: () => soul.destroy(),
+        onComplete: () => releaseFxImage(this.scene, soul),
       });
     }
 
     // 3. Вспышка в точке удара
-    const flash = this.scene.add.graphics().setPosition(x, y).setDepth(17);
-    flash.fillStyle(0xffffff, 0.95);
-    flash.fillCircle(0, 0, 20);
+    const flash = acquireFxImage(this.scene, "fx_circle", x, y, 17);
+    flash.setAlpha(0.95).setScale(20 / 30);
     this.scene.tweens.add({
       targets: flash,
-      scale: 2,
+      scale: (20 / 30) * 2,
       alpha: 0,
       duration: 300,
-      onComplete: () => flash.destroy(),
+      onComplete: () => releaseFxImage(this.scene, flash),
     });
   }
 }

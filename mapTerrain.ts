@@ -1,10 +1,11 @@
 import * as Phaser from "phaser";
 import type { MapCell } from "./config/mapData";
+import { CtxGraphics } from "./fxAtlas";
 
-/** Насколько пикселей «приподняты» клетки под башни над тропинкой. */
-export const MAP_ELEVATION_PX = 12;
+/** Насколько пикселей «приподняты» травяные плато над тропинкой. */
+export const MAP_ELEVATION_PX = 11;
 
-/** Клетки водоёма под магазином улучшений (совпадают с водой на старой карте). */
+/** Клетки водоёма под магазином улучшений (совпадают с водой на исходной карте). */
 export const POND_CELLS = {
   startCol: 22,
   endCol: 24,
@@ -32,38 +33,25 @@ export function isPondCell(col: number, row: number): boolean {
   );
 }
 
-const TERRAIN_TEXTURE_KEY = "terrain_bg";
-/** Текстура рельефа рисуется в половинном разрешении и растягивается — мягче и быстрее. */
-const TERRAIN_RES_SCALE = 2;
+/** Непроходимые постройки/пруд, которые стоят на зелёном плато, а не на коричневой дороге. */
+function isPlateauFeatureCell(col: number, row: number): boolean {
+  if (isPondCell(col, row)) return true;
+  // Магазин улучшений (22..24, 6..7) и Энциклопедия (23, 2)
+  if (col >= 22 && col <= 24 && (row === 6 || row === 7)) return true;
+  if (col === 23 && row === 2) return true;
+  return false;
+}
 
-type RGB = [number, number, number];
+const TERRAIN_TEXTURE_KEY = "volumetric_terrain_v3";
+const GRASS_OVERLAY_TEXTURE_KEY = "terrain_grass_overlay";
 
-// Мультяшная палитра: яркая изумрудная трава, тёплая песчаная тропинка.
-const GRASS_BASE: RGB = [82, 196, 108];
-const GRASS_LIGHT: RGB = [126, 224, 114];
-const GRASS_DARK: RGB = [66, 180, 116];
-const PATH_BASE: RGB = [214, 162, 98];
-const PATH_LIGHT: RGB = [240, 198, 132];
-const PATH_DARK: RGB = [180, 124, 74];
-const BANK_BASE: RGB = [242, 206, 138];
-const BANK_LIGHT: RGB = [255, 228, 166];
-const BANK_DARK: RGB = [212, 158, 98];
-
-// Обводки и «земля» обрывов в мультяшном стиле.
 const INK_GRASS = 0x2a7a5a;
 const INK_PATH = 0x5a3020;
-const CLIFF_BASE = 0xb27a52;
-const CLIFF_LIGHT = 0xd69a68;
-const CLIFF_DARK = 0x8f5c40;
-const CLIFF_INK = 0x5a3426;
-const CLIFF_GRASS = 0x4cc070;
-const CLIFF_GRASS_LIGHT = 0x9af58e;
 
 function cellKey(col: number, row: number): string {
   return `${col},${row}`;
 }
 
-/** Детерминированный псевдослучайный коэффициент 0..1 для клетки. */
 function cellHash(col: number, row: number): number {
   const n = Math.sin(col * 127.1 + row * 311.7) * 43758.5453;
   return n - Math.floor(n);
@@ -93,104 +81,400 @@ function valueNoise(x: number, y: number, seed: number): number {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
 function clamp255(v: number): number {
-  return v < 0 ? 0 : v > 255 ? 255 : v;
+  return v < 0 ? 0 : v > 255 ? 255 : v | 0;
 }
 
-function mix(a: RGB, b: RGB, t: number): RGB {
-  const k = clamp01(t);
-  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+function cornerWedge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  cellSize: number,
+  r: number,
+  corner: "nw" | "ne" | "se" | "sw",
+): void {
+  ctx.beginPath();
+  if (corner === "nw") {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + r, y);
+    ctx.arc(x + r, y + r, r, -Math.PI / 2, Math.PI, true);
+  } else if (corner === "ne") {
+    ctx.moveTo(x + cellSize, y);
+    ctx.lineTo(x + cellSize, y + r);
+    ctx.arc(x + cellSize - r, y + r, r, 0, -Math.PI / 2, true);
+  } else if (corner === "se") {
+    ctx.moveTo(x + cellSize, y + cellSize);
+    ctx.lineTo(x + cellSize - r, y + cellSize);
+    ctx.arc(x + cellSize - r, y + cellSize - r, r, Math.PI / 2, 0, true);
+  } else {
+    ctx.moveTo(x, y + cellSize);
+    ctx.lineTo(x, y + cellSize - r);
+    ctx.arc(x + r, y + cellSize - r, r, Math.PI, Math.PI / 2, true);
+  }
+  ctx.closePath();
+  ctx.fill();
 }
 
-/** Мультяшные плоские пятна травы: шум квантуется в несколько ярких оттенков. */
-function grassSample(wx: number, wy: number): RGB {
-  const n = valueNoise(wx * 0.016, wy * 0.016, 11) * 0.72 + valueNoise(wx * 0.05, wy * 0.05, 47) * 0.28;
-  if (n > 0.62) return GRASS_LIGHT;
-  if (n > 0.4) return GRASS_BASE;
-  return GRASS_DARK;
+function makeCanvas(w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  return c;
 }
 
-function dirtSample(wx: number, wy: number): RGB {
-  const n = valueNoise(wx * 0.022, wy * 0.022, 23) * 0.7 + valueNoise(wx * 0.07, wy * 0.07, 31) * 0.3;
-  if (n > 0.62) return PATH_LIGHT;
-  if (n > 0.38) return PATH_BASE;
-  return PATH_DARK;
+function disposeCanvas(c: HTMLCanvasElement): void {
+  c.width = 0;
+  c.height = 0;
 }
 
-function bankSample(wx: number, wy: number): RGB {
-  const n = valueNoise(wx * 0.035, wy * 0.035, 67);
-  if (n > 0.64) return BANK_LIGHT;
-  if (n > 0.36) return BANK_BASE;
-  return BANK_DARK;
+function tintMask(
+  mask: HTMLCanvasElement,
+  color: string,
+): HTMLCanvasElement {
+  const out = makeCanvas(mask.width, mask.height);
+  const ctx = out.getContext("2d")!;
+  ctx.drawImage(mask, 0, 0);
+  ctx.globalCompositeOperation = "source-in";
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.globalCompositeOperation = "source-over";
+  return out;
 }
 
-/** Процедурная высота платформы конкретной клетки (8..18 px). */
-function cellElevation(col: number, row: number): number {
-  const n = valueNoise(col * 0.43 + 3.1, row * 0.43 + 7.7, 29);
-  return Math.max(8, Math.round(8 + n * 10));
+/**
+ * Генерирует world-space текстуру без клеточной сетки (масштаб 1:4 + сглаживание).
+ */
+function buildNoiseLayer(
+  w: number,
+  h: number,
+  baseRgb: [number, number, number],
+  amp: number,
+  scale1: number,
+  scale2: number,
+  seed1: number,
+  seed2: number,
+): HTMLCanvasElement {
+  const nw = Math.ceil(w / 4);
+  const nh = Math.ceil(h / 4);
+  const small = makeCanvas(nw, nh);
+  const sCtx = small.getContext("2d")!;
+  const img = sCtx.createImageData(nw, nh);
+  const data = img.data;
+
+  let idx = 0;
+  for (let py = 0; py < nh; py++) {
+    const wy = py * 4;
+    for (let px = 0; px < nw; px++) {
+      const wx = px * 4;
+      const n =
+        valueNoise(wx * scale1, wy * scale1, seed1) * 0.7 +
+        valueNoise(wx * scale2, wy * scale2, seed2) * 0.3;
+      const delta = (n - 0.5) * 2 * amp;
+      data[idx++] = clamp255(baseRgb[0] + delta * 0.85);
+      data[idx++] = clamp255(baseRgb[1] + delta);
+      data[idx++] = clamp255(baseRgb[2] + delta * 0.7);
+      data[idx++] = 255;
+    }
+  }
+  sCtx.putImageData(img, 0, 0);
+
+  const out = makeCanvas(w, h);
+  const oCtx = out.getContext("2d")!;
+  oCtx.imageSmoothingEnabled = true;
+  oCtx.drawImage(small, 0, 0, w, h);
+  disposeCanvas(small);
+  return out;
 }
 
-function buildTerrainTexture(
+function buildTerrainTextures(
   scene: Phaser.Scene,
   cellSize: number,
   cols: number,
   rows: number,
-  blocked: Set<string>,
+  isRoadCell: (c: number, r: number) => boolean,
 ): void {
-  const worldW = cols * cellSize;
-  const worldH = rows * cellSize;
-  const cw = Math.ceil(worldW / TERRAIN_RES_SCALE);
-  const ch = Math.ceil(worldH / TERRAIN_RES_SCALE);
-  const texture = scene.textures.exists(TERRAIN_TEXTURE_KEY)
-    ? (scene.textures.get(TERRAIN_TEXTURE_KEY) as Phaser.Textures.CanvasTexture)
-    : scene.textures.createCanvas(TERRAIN_TEXTURE_KEY, cw, ch);
-  if (!texture) return;
-  const ctx = texture.getContext();
-  const image = ctx.createImageData(cw, ch);
-  const data = image.data;
+  const worldW = cols * cellSize; // 1600
+  const worldH = rows * cellSize; // 896
+  const pad = cellSize; // 64 px буфер по краям для корректного скругления и обрывов
+  const fullW = worldW + pad * 2; // 1728
+  const fullH = worldH + pad * 2; // 1024
 
-  let i = 0;
-  for (let py = 0; py < ch; py++) {
-    const wy = py * TERRAIN_RES_SCALE + 1;
-    const row = Math.min(rows - 1, Math.floor(wy / cellSize));
-    for (let px = 0; px < cw; px++) {
-      const wx = px * TERRAIN_RES_SCALE + 1;
-      const col = Math.min(cols - 1, Math.floor(wx / cellSize));
-      const blockedCell = blocked.has(cellKey(col, row));
-      const pondCell = isPondCell(col, row);
+  // С учётом 1-клеточного буфера по краям экрана:
+  // Вход/выход дороги на верхней кромке (row = -1) и примыкание дороги к нижнему краю (row = rows)
+  // продолжаем наружу, чтобы на краю экрана не рисовался лишний бортик.
+  const isPlateau = (c: number, r: number): boolean => {
+    if (c >= 0 && c < cols && r >= 0 && r < rows) {
+      return !isRoadCell(c, r);
+    }
+    if (r === -1 && (c === 2 || c === 3 || c === 8 || c === 9)) {
+      return false;
+    }
+    if (r === rows && c >= 0 && c < cols && isRoadCell(c, rows - 1)) {
+      return false;
+    }
+    return true;
+  };
 
-      let color: RGB;
-      if (!blockedCell) {
-        color = grassSample(wx, wy);
-      } else if (pondCell) {
-        color = bankSample(wx, wy);
-      } else {
-        color = dirtSample(wx, wy);
+  // 1. Единый силуэт плато со скруглёнными внешними и внутренними углами
+  const plateauMask = makeCanvas(fullW, fullH);
+  const mCtx = plateauMask.getContext("2d")!;
+  mCtx.fillStyle = "#ffffff";
+
+  for (let r = -1; r <= rows; r++) {
+    for (let c = -1; c <= cols; c++) {
+      if (isPlateau(c, r)) {
+        mCtx.fillRect((c + 1) * cellSize, (r + 1) * cellSize, cellSize, cellSize);
       }
-
-      data[i++] = clamp255(color[0]);
-      data[i++] = clamp255(color[1]);
-      data[i++] = clamp255(color[2]);
-      data[i++] = 255;
     }
   }
 
-  ctx.putImageData(image, 0, 0);
-  texture.refresh();
+  const cornerR = 14;
+  // Выпуклые углы вырезаем
+  mCtx.globalCompositeOperation = "destination-out";
+  for (let r = -1; r <= rows; r++) {
+    for (let c = -1; c <= cols; c++) {
+      if (!isPlateau(c, r)) continue;
+      const x = (c + 1) * cellSize;
+      const y = (r + 1) * cellSize;
+      const n = isPlateau(c, r - 1);
+      const s = isPlateau(c, r + 1);
+      const w = isPlateau(c - 1, r);
+      const e = isPlateau(c + 1, r);
+      if (!n && !w) cornerWedge(mCtx, x, y, cellSize, cornerR, "nw");
+      if (!n && !e) cornerWedge(mCtx, x, y, cellSize, cornerR, "ne");
+      if (!s && !e) cornerWedge(mCtx, x, y, cellSize, cornerR, "se");
+      if (!s && !w) cornerWedge(mCtx, x, y, cellSize, cornerR, "sw");
+    }
+  }
 
-  scene.add
-    .image(0, 0, TERRAIN_TEXTURE_KEY)
-    .setOrigin(0, 0)
-    .setDisplaySize(worldW, worldH)
-    .setDepth(1);
+  // Вогнутые углы дорисовываем
+  mCtx.globalCompositeOperation = "source-over";
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (isPlateau(c, r)) continue;
+      const x = (c + 1) * cellSize;
+      const y = (r + 1) * cellSize;
+      const n = isPlateau(c, r - 1);
+      const s = isPlateau(c, r + 1);
+      const w = isPlateau(c - 1, r);
+      const e = isPlateau(c + 1, r);
+      if (n && w && isPlateau(c - 1, r - 1)) cornerWedge(mCtx, x, y, cellSize, cornerR, "nw");
+      if (n && e && isPlateau(c + 1, r - 1)) cornerWedge(mCtx, x, y, cellSize, cornerR, "ne");
+      if (s && e && isPlateau(c + 1, r + 1)) cornerWedge(mCtx, x, y, cellSize, cornerR, "se");
+      if (s && w && isPlateau(c - 1, r + 1)) cornerWedge(mCtx, x, y, cellSize, cornerR, "sw");
+    }
+  }
+
+  // 2. Однородная коричневая дорога (world-space)
+  const terrainCanvas = buildNoiseLayer(
+    fullW,
+    fullH,
+    [206, 152, 94],
+    14,
+    0.009,
+    0.032,
+    23,
+    31,
+  );
+  const tCtx = terrainCanvas.getContext("2d")!;
+
+  // 3. Контактный AO и падающая тень от плато на дорогу
+  const darkShadowMask = tintMask(plateauMask, "#281308");
+  tCtx.save();
+  tCtx.globalAlpha = 0.065;
+  const aoOffsets: [number, number][] = [
+    [-3, 0],
+    [3, 0],
+    [0, -3],
+    [0, 3],
+    [-2.5, -2.5],
+    [2.5, 2.5],
+    [-2.5, 2.5],
+    [2.5, -2.5],
+  ];
+  for (const [ox, oy] of aoOffsets) {
+    tCtx.drawImage(darkShadowMask, ox, oy);
+  }
+  // Направленная тень от высоты плато (свет сверху-слева -> тень вниз-вправо)
+  tCtx.globalAlpha = 0.22;
+  tCtx.drawImage(darkShadowMask, 3, MAP_ELEVATION_PX + 2);
+  tCtx.globalAlpha = 0.11;
+  tCtx.drawImage(darkShadowMask, 5, MAP_ELEVATION_PX + 5);
+  tCtx.restore();
+  disposeCanvas(darkShadowMask);
+
+  // 4. Земляные бортики и южный обрыв (делают перепад высоты читаемым со всех 4 сторон)
+  const rimMask = tintMask(plateauMask, "#6d452b");
+  const cliffLayer = makeCanvas(fullW, fullH);
+  const clCtx = cliffLayer.getContext("2d")!;
+
+  // Боковые скосы слева, справа и небольшой задний бортик сверху
+  clCtx.drawImage(rimMask, -3, 0);
+  clCtx.drawImage(rimMask, 3, 0);
+  clCtx.drawImage(rimMask, 0, -2.5);
+
+  // Вертикальный южный обрыв с градиентом глубины (сверху светлее, к дороге темнее)
+  const cliffMidMask = tintMask(plateauMask, "#9b6440");
+  const cliffDarkMask = tintMask(plateauMask, "#73462c");
+  const cliffOutlineMask = tintMask(plateauMask, "#4c2a1b");
+  clCtx.drawImage(cliffOutlineMask, 0, MAP_ELEVATION_PX + 1);
+  for (let dy = MAP_ELEVATION_PX; dy >= 6; dy -= 2) {
+    clCtx.drawImage(cliffDarkMask, 0, dy);
+  }
+  for (let dy = 5; dy >= 1; dy -= 2) {
+    clCtx.drawImage(cliffMidMask, 0, dy);
+  }
+  // Лёгкая тень прямо под травяным краем на южном обрыве
+  clCtx.save();
+  clCtx.globalAlpha = 0.3;
+  clCtx.drawImage(rimMask, 0, 3);
+  clCtx.restore();
+
+  disposeCanvas(rimMask);
+  disposeCanvas(cliffMidMask);
+  disposeCanvas(cliffDarkMask);
+  disposeCanvas(cliffOutlineMask);
+
+  // 5. Верхняя травяная плоскость (единое мягкое зелёное полотно)
+  const grassTopCanvas = buildNoiseLayer(
+    fullW,
+    fullH,
+    [84, 198, 108],
+    13,
+    0.007,
+    0.025,
+    11,
+    47,
+  );
+  const gCtx = grassTopCanvas.getContext("2d")!;
+
+  // Лёгкая живая фактура луга (мягкие пятна без привязки к клеткам)
+  gCtx.save();
+  for (let i = 0; i < 240; i++) {
+    const px = hash2(i, 1, 91) * fullW;
+    const py = hash2(i, 2, 97) * fullH;
+    const rx = 18 + hash2(i, 3, 101) * 32;
+    const ry = 12 + hash2(i, 4, 103) * 20;
+    gCtx.fillStyle =
+      i % 2 === 0 ? "rgba(130, 230, 120, 0.14)" : "rgba(52, 162, 96, 0.12)";
+    gCtx.beginPath();
+    gCtx.ellipse(px, py, rx, ry, hash2(i, 5, 107) * Math.PI, 0, Math.PI * 2);
+    gCtx.fill();
+  }
+  gCtx.restore();
+
+  // Обрезаем траву по единой маске плато
+  gCtx.globalCompositeOperation = "destination-in";
+  gCtx.drawImage(plateauMask, 0, 0);
+  gCtx.globalCompositeOperation = "source-over";
+
+  // Светотеневые фаски и обводка СТРОГО по внешнему контуру плато (0 швов внутри!)
+  const edgeMask = makeCanvas(fullW, fullH);
+  const eCtx = edgeMask.getContext("2d")!;
+
+  // 5a. Светлая фаска на северной и западной кромках (плато освещено сверху-слева)
+  eCtx.clearRect(0, 0, fullW, fullH);
+  eCtx.drawImage(plateauMask, 0, 0);
+  eCtx.globalCompositeOperation = "destination-out";
+  eCtx.drawImage(plateauMask, 3.5, 3.5);
+  eCtx.globalCompositeOperation = "source-in";
+  eCtx.fillStyle = "rgba(225, 255, 165, 0.44)";
+  eCtx.fillRect(0, 0, fullW, fullH);
+  eCtx.globalCompositeOperation = "source-over";
+  gCtx.drawImage(edgeMask, 0, 0);
+
+  // 5b. Затенённая фаска на южной и восточной кромках
+  eCtx.clearRect(0, 0, fullW, fullH);
+  eCtx.drawImage(plateauMask, 0, 0);
+  eCtx.globalCompositeOperation = "destination-out";
+  eCtx.drawImage(plateauMask, -2.5, -2.5);
+  eCtx.globalCompositeOperation = "source-in";
+  eCtx.fillStyle = "rgba(20, 82, 44, 0.28)";
+  eCtx.fillRect(0, 0, fullW, fullH);
+  eCtx.globalCompositeOperation = "source-over";
+  gCtx.drawImage(edgeMask, 0, 0);
+
+  // 5c. Чёткая мультяшная обводка по всему внешнему контуру плато
+  eCtx.clearRect(0, 0, fullW, fullH);
+  eCtx.drawImage(plateauMask, 0, 0);
+  eCtx.globalCompositeOperation = "destination-out";
+  // Вырезаем внутреннюю часть (пересечение со сдвигами +-1.5 px)
+  const innerMask = makeCanvas(fullW, fullH);
+  const iCtx = innerMask.getContext("2d")!;
+  iCtx.drawImage(plateauMask, 0, 0);
+  for (const [ox, oy] of [
+    [-1.6, 0],
+    [1.6, 0],
+    [0, -1.6],
+    [0, 1.6],
+  ]) {
+    iCtx.globalCompositeOperation = "destination-in";
+    iCtx.drawImage(plateauMask, ox, oy);
+  }
+  eCtx.drawImage(innerMask, 0, 0);
+  eCtx.globalCompositeOperation = "source-in";
+  eCtx.fillStyle = "rgba(32, 108, 76, 0.62)";
+  eCtx.fillRect(0, 0, fullW, fullH);
+  eCtx.globalCompositeOperation = "source-over";
+  gCtx.drawImage(edgeMask, 0, 0);
+
+  disposeCanvas(innerMask);
+  disposeCanvas(edgeMask);
+  disposeCanvas(plateauMask);
+
+  // Декор луга и детали дороги запекаем прямо на канвасы (0 Graphics-объектов в кадре)
+  const gRoad = new CtxGraphics(tCtx, pad, pad);
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      if (!isRoadCell(col, row)) continue;
+      drawPathDetails(gRoad, col * cellSize, row * cellSize, col, row);
+    }
+  }
+  const gDecor = new CtxGraphics(gCtx, pad, pad);
+  drawOrganicMeadowDecor(gDecor, worldW, worldH, cellSize, isRoadCell);
+
+  // Склеиваем обрывы и траву на базовый террейн
+  tCtx.drawImage(cliffLayer, 0, 0);
+  tCtx.drawImage(grassTopCanvas, 0, 0);
+
+  // 6. Запекаем основной CanvasTexture (1600x896)
+  const baseTex = scene.textures.exists(TERRAIN_TEXTURE_KEY)
+    ? (scene.textures.get(TERRAIN_TEXTURE_KEY) as Phaser.Textures.CanvasTexture)
+    : scene.textures.createCanvas(TERRAIN_TEXTURE_KEY, worldW, worldH);
+  if (baseTex) {
+    const bCtx = baseTex.getContext();
+    bCtx.clearRect(0, 0, worldW, worldH);
+    bCtx.drawImage(terrainCanvas, pad, pad, worldW, worldH, 0, 0, worldW, worldH);
+    baseTex.refresh();
+    scene.add
+      .image(0, 0, TERRAIN_TEXTURE_KEY)
+      .setOrigin(0, 0)
+      .setDepth(1);
+  }
+
+  // 7. Запекаем консистентный terrain_grass_overlay (обрывы + трава) для маскирования groundZones без FBO
+  const overlayTex = scene.textures.exists(GRASS_OVERLAY_TEXTURE_KEY)
+    ? (scene.textures.get(GRASS_OVERLAY_TEXTURE_KEY) as Phaser.Textures.CanvasTexture)
+    : scene.textures.createCanvas(GRASS_OVERLAY_TEXTURE_KEY, worldW, worldH);
+  if (overlayTex) {
+    const oCtx = overlayTex.getContext();
+    oCtx.clearRect(0, 0, worldW, worldH);
+    oCtx.drawImage(cliffLayer, pad, pad, worldW, worldH, 0, 0, worldW, worldH);
+    oCtx.drawImage(grassTopCanvas, pad, pad, worldW, worldH, 0, 0, worldW, worldH);
+    overlayTex.refresh();
+    scene.add
+      .image(0, 0, GRASS_OVERLAY_TEXTURE_KEY)
+      .setOrigin(0, 0)
+      .setDepth(3.65);
+  }
+
+  disposeCanvas(cliffLayer);
+  disposeCanvas(grassTopCanvas);
+  disposeCanvas(terrainCanvas);
 }
 
 function drawCartoonStone(
-  g: Phaser.GameObjects.Graphics,
+  g: CtxGraphics,
   x: number,
   y: number,
   rx: number,
@@ -199,7 +483,6 @@ function drawCartoonStone(
   light: number,
   ink: number,
 ): void {
-  g.lineStyle(1.5, ink, 0.75);
   g.fillStyle(ink, 0.22);
   g.fillEllipse(x + 1.5, y + 1.8, rx * 2.2, ry * 2.1);
   g.lineStyle(1.5, ink, 0.55);
@@ -211,296 +494,132 @@ function drawCartoonStone(
 }
 
 function drawPathDetails(
-  g: Phaser.GameObjects.Graphics,
+  g: CtxGraphics,
   x: number,
   y: number,
   col: number,
   row: number,
 ): void {
   const h = cellHash(col, row);
-  const pebbles = 2 + Math.floor(h * 2);
+  const pebbles = 1 + Math.floor(h * 2);
   for (let k = 0; k < pebbles; k++) {
-    const px = x + 10 + cellHash(col * 11 + k, row * 5 + k) * 44;
-    const py = y + 10 + cellHash(col * 5 - k, row * 17 + k) * 44;
-    const r = 2.4 + cellHash(col + k * 3, row + k) * 2.8;
+    const px = x + 12 + cellHash(col * 11 + k, row * 5 + k) * 40;
+    const py = y + 16 + cellHash(col * 5 - k, row * 17 + k) * 34;
+    const r = 2.2 + cellHash(col + k * 3, row + k) * 2.4;
     drawCartoonStone(g, px, py, r * 1.15, r * 0.82, 0xe7c58f, 0xfff0c8, INK_PATH);
   }
-  if (h > 0.82) {
-    // Мультяшный кустик травы у края тропинки.
-    const tx = x + 8 + cellHash(row, col) * 46;
-    const ty = y + 10 + h * 44;
-    g.fillStyle(INK_GRASS, 0.35);
-    g.fillEllipse(tx + 1, ty + 2, 15, 7);
-    g.fillStyle(0x46b866, 1);
-    g.fillEllipse(tx - 3, ty, 8, 10);
-    g.fillEllipse(tx + 3, ty + 1, 8, 9);
-    g.fillEllipse(tx, ty - 3, 8, 11);
-    g.fillStyle(0x8be87e, 0.85);
-    g.fillCircle(tx - 0.5, ty - 4, 2.2);
-    g.lineStyle(1.4, INK_GRASS, 0.55);
-    g.strokeEllipse(tx, ty, 15, 12);
-  }
-  if (h < 0.12) {
-    // Маленький светящийся кристалл на обочине.
-    const cx = x + 14 + cellHash(row + 3, col) * 32;
-    const cy = y + 16 + h * 100;
-    g.fillStyle(0x7fe8ff, 0.18);
-    g.fillCircle(cx, cy, 8);
+  if (h < 0.08) {
+    const cx = x + 16 + cellHash(row + 3, col) * 30;
+    const cy = y + 20 + h * 120;
+    g.fillStyle(0x7fe8ff, 0.16);
+    g.fillCircle(cx, cy, 7);
     g.fillStyle(0x6fdcff, 1);
-    g.fillTriangle(cx, cy - 7, cx - 3.5, cy + 1, cx + 3.5, cy + 1);
+    g.fillTriangle(cx, cy - 6, cx - 3, cy + 1, cx + 3, cy + 1);
     g.fillStyle(0xe8fbff, 0.9);
-    g.fillTriangle(cx, cy - 7, cx - 1.2, cy - 1, cx + 1.2, cy - 1);
-    g.lineStyle(1.2, 0x245e7a, 0.7);
-    g.strokeTriangle(cx, cy - 7, cx - 3.5, cy + 1, cx + 3.5, cy + 1);
+    g.fillTriangle(cx, cy - 6, cx - 1, cy - 1, cx + 1, cy - 1);
+    g.lineStyle(1.1, 0x245e7a, 0.7);
+    g.strokeTriangle(cx, cy - 6, cx - 3, cy + 1, cx + 3, cy + 1);
   }
 }
 
 function drawFlower(
-  g: Phaser.GameObjects.Graphics,
+  g: CtxGraphics,
   x: number,
   y: number,
   petal: number,
   r: number,
 ): void {
-  g.lineStyle(1.2, 0x1e5c48, 0.5);
-  g.lineBetween(x, y + 2, x, y + 7);
+  g.lineStyle(1.2, 0x1e5c48, 0.45);
+  g.lineBetween(x, y + 2, x, y + 6);
   for (let p = 0; p < 5; p++) {
     const a = (p / 5) * Math.PI * 2 - Math.PI / 2;
     g.fillStyle(petal, 1);
-    g.fillCircle(x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.85);
+    g.fillCircle(x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.82);
   }
   g.fillStyle(0xffe36e, 1);
-  g.fillCircle(x, y, r * 0.72);
-  g.fillStyle(0xffffff, 0.7);
-  g.fillCircle(x - r * 0.25, y - r * 0.25, r * 0.28);
+  g.fillCircle(x, y, r * 0.7);
 }
 
 function drawMushroom(
-  g: Phaser.GameObjects.Graphics,
+  g: CtxGraphics,
   x: number,
   y: number,
   scale: number,
 ): void {
   const s = scale;
-  g.fillStyle(0x000000, 0.18);
-  g.fillEllipse(x + 1, y + 4 * s, 13 * s, 5 * s);
-  g.lineStyle(1.5, 0x4a2a22, 0.8);
+  g.fillStyle(0x000000, 0.15);
+  g.fillEllipse(x + 1, y + 4 * s, 12 * s, 4.5 * s);
+  g.lineStyle(1.4, 0x4a2a22, 0.75);
   g.fillStyle(0xfff2d6, 1);
-  g.fillRoundedRect(x - 2 * s, y - 1 * s, 4 * s, 6 * s, 2 * s);
-  g.strokeRoundedRect(x - 2 * s, y - 1 * s, 4 * s, 6 * s, 2 * s);
+  g.fillRoundedRect(x - 2 * s, y - 1 * s, 4 * s, 5.5 * s, 2 * s);
+  g.strokeRoundedRect(x - 2 * s, y - 1 * s, 4 * s, 5.5 * s, 2 * s);
   g.fillStyle(0xff5f6d, 1);
   g.beginPath();
-  g.arc(x, y - 1 * s, 7 * s, Math.PI, Math.PI * 2, false);
+  g.arc(x, y - 1 * s, 6.5 * s, Math.PI, Math.PI * 2, false);
   g.closePath();
   g.fillPath();
   g.strokePath();
   g.fillStyle(0xffffff, 0.95);
-  g.fillCircle(x - 2.8 * s, y - 4.2 * s, 1.3 * s);
-  g.fillCircle(x + 1.5 * s, y - 5 * s, 1.1 * s);
-  g.fillCircle(x + 3.5 * s, y - 2.5 * s, 0.9 * s);
+  g.fillCircle(x - 2.5 * s, y - 4 * s, 1.2 * s);
+  g.fillCircle(x + 1.5 * s, y - 4.5 * s, 1 * s);
 }
 
-function drawCrystalCluster(
-  g: Phaser.GameObjects.Graphics,
-  x: number,
-  y: number,
-  color: number,
-  glow: number,
-): void {
-  g.fillStyle(glow, 0.22);
-  g.fillCircle(x, y - 3, 15);
-  g.fillStyle(glow, 0.14);
-  g.fillCircle(x, y - 3, 22);
-  const shards: Array<[number, number, number, number]> = [
-    [-5, 4, 5, 12],
-    [0, 2, 6.5, 18],
-    [5, 4, 4.5, 10],
-  ];
-  for (const [ox, oy, half, hgt] of shards) {
-    const bx = x + ox;
-    const by = y + oy;
-    g.fillStyle(color, 0.95);
-    g.fillTriangle(bx, by - hgt, bx - half, by, bx + half, by);
-    g.fillStyle(0xffffff, 0.72);
-    g.fillTriangle(bx, by - hgt, bx - half * 0.35, by - hgt * 0.25, bx + half * 0.1, by - hgt * 0.15);
-    g.lineStyle(1.5, 0x24335a, 0.65);
-    g.strokeTriangle(bx, by - hgt, bx - half, by, bx + half, by);
-  }
-  g.fillStyle(0xffffff, 0.8);
-  g.fillCircle(x - 8, y - 12, 1.3);
-  g.fillCircle(x + 10, y - 10, 1.1);
-}
-
-function drawGrassDetails(
-  g: Phaser.GameObjects.Graphics,
-  x: number,
-  y: number,
-  col: number,
-  row: number,
-): void {
-  const h = cellHash(col, row);
-  // Мультяшные пучки травы: мягкая подложка + яркие округлые листочки.
-  const count = 2 + Math.floor(h * 3);
-  for (let k = 0; k < count; k++) {
-    const hx = cellHash(col * 7 + k, row * 13 - k);
-    const hy = cellHash(col * 3 - k, row * 5 + k * 2);
-    const bx = x + 9 + hx * 44;
-    const by = y + 14 + hy * 36;
-    g.fillStyle(0x2a8a5a, 0.16);
-    g.fillEllipse(bx + 1, by + 2.5, 12, 4.5);
-    g.fillStyle(0x3fb86a, 0.9);
-    g.fillEllipse(bx - 3, by - 1, 4.5, 8);
-    g.fillEllipse(bx + 2.5, by - 0.5, 4.5, 7);
-    g.fillStyle(0xb2f792, 0.95);
-    g.fillEllipse(bx, by - 2.5, 4, 9);
-  }
-
-  // Короткие травинки-штрихи, чтобы газон выглядел пушистее.
-  const blades = 2 + Math.floor(cellHash(col * 23 + 5, row * 29 + 2) * 2);
-  for (let k = 0; k < blades; k++) {
-    const gx = x + 8 + cellHash(col * 13 + k, row * 5 - k) * 48;
-    const gy = y + 10 + cellHash(col * 11 - k, row * 7 + k) * 40;
-    g.lineStyle(1.6, 0x8fe87e, 0.8);
-    g.lineBetween(gx, gy, gx - 1.5, gy - 4);
-    g.lineBetween(gx + 2, gy, gx + 3, gy - 3.5);
-  }
-
-  // Звёздочки-искры.
-  if (h > 0.7) {
-    const sx = x + 10 + cellHash(row + 5, col) * 42;
-    const sy = y + 10 + h * 34;
-    g.fillStyle(0xfff6b0, 0.32);
-    g.fillCircle(sx, sy, 5);
-    g.fillStyle(0xfffbe0, 0.95);
-    g.fillTriangle(sx, sy - 4.5, sx - 1.2, sy, sx + 1.2, sy);
-    g.fillTriangle(sx, sy + 4.5, sx - 1.2, sy, sx + 1.2, sy);
-    g.fillTriangle(sx - 4.5, sy, sx, sy - 1.2, sx, sy + 1.2);
-    g.fillTriangle(sx + 4.5, sy, sx, sy - 1.2, sx, sy + 1.2);
-  }
-
-  // Фентезийный декор: цветы, грибы, кристаллы.
-  const decor = cellHash(col * 17 + 3, row * 19 + 7);
-  if (decor > 0.78 && h > 0.45) {
-    const fx = x + 12 + cellHash(col + 2, row + 9) * 38;
-    const fy = y + 12 + cellHash(col + 7, row + 1) * 34;
-    const petals = [0xff8fc8, 0xb89cff, 0xfff0a0, 0xffb07a, 0x9be8ff];
-    drawFlower(g, fx, fy, petals[Math.floor(decor * 97) % petals.length], 2.6);
-  } else if (decor < 0.09) {
-    drawCrystalCluster(
-      g,
-      x + 14 + cellHash(col + 1, row + 4) * 34,
-      y + 26 + cellHash(col + 4, row + 1) * 22,
-      decor > 0.045 ? 0x8f7bff : 0x7fe8ff,
-      decor > 0.045 ? 0xc2a8ff : 0x8fe8ff,
-    );
-  } else if (decor >= 0.09 && decor < 0.17 && row % 2 === 0) {
-    drawMushroom(
-      g,
-      x + 11 + cellHash(col + 6, row + 2) * 40,
-      y + 20 + cellHash(col + 3, row + 8) * 28,
-      0.75 + cellHash(col, row) * 0.35,
-    );
-  }
-}
-
-function drawCliff(
-  g: Phaser.GameObjects.Graphics,
-  x: number,
-  y: number,
+function drawOrganicMeadowDecor(
+  g: CtxGraphics,
+  worldW: number,
+  worldH: number,
   cellSize: number,
-  elev: number,
-  col: number,
-  row: number,
+  isRoadCell: (c: number, r: number) => boolean,
 ): void {
-  // Плавный земляной скат-насыпь: трапеция со скошенными боками и мягкими цветами.
-  const slopeH = elev + 3;
-  const bottomY = y + slopeH;
-  const inset = Math.max(6, Math.min(12, Math.round(slopeH * 0.65)));
-
-  const slopePath = () => {
-    g.beginPath();
-    g.moveTo(x, y);
-    g.lineTo(x + cellSize, y);
-    g.lineTo(x + cellSize - inset, bottomY);
-    g.lineTo(x + inset, bottomY);
-    g.closePath();
+  // Свободное world-space распределение декора без привязки к сетке клеток
+  const isCleanMeadow = (wx: number, wy: number): boolean => {
+    const c = Math.floor(wx / cellSize);
+    const r = Math.floor(wy / cellSize);
+    if (isRoadCell(c, r) || isPlateauFeatureCell(c, r)) return false;
+    // Отступаем от краёв с дорогой/прудом на 14 px, чтобы декор не висел над обрывом
+    const cL = Math.floor((wx - 14) / cellSize);
+    const cR = Math.floor((wx + 14) / cellSize);
+    const rT = Math.floor((wy - 14) / cellSize);
+    const rB = Math.floor((wy + 14) / cellSize);
+    return (
+      !isRoadCell(cL, r) &&
+      !isRoadCell(cR, r) &&
+      !isRoadCell(c, rT) &&
+      !isRoadCell(c, rB) &&
+      !isPlateauFeatureCell(cL, r) &&
+      !isPlateauFeatureCell(cR, r) &&
+      !isPlateauFeatureCell(c, rT) &&
+      !isPlateauFeatureCell(c, rB)
+    );
   };
 
-  // Основа насыпи.
-  slopePath();
-  g.fillStyle(CLIFF_BASE, 1);
-  g.fillPath();
+  for (let i = 0; i < 160; i++) {
+    const wx = 16 + hash2(i, 11, 301) * (worldW - 32);
+    const wy = 16 + hash2(i, 17, 307) * (worldH - 32);
+    if (!isCleanMeadow(wx, wy)) continue;
 
-  // Светлая верхняя половина ската (трава переходит в грунт).
-  g.beginPath();
-  g.moveTo(x + 1, y);
-  g.lineTo(x + cellSize - 1, y);
-  g.lineTo(x + cellSize - inset * 0.55, y + slopeH * 0.45);
-  g.lineTo(x + inset * 0.55, y + slopeH * 0.45);
-  g.closePath();
-  g.fillStyle(CLIFF_LIGHT, 0.85);
-  g.fillPath();
-
-  // Мягкая тень у подошвы.
-  g.beginPath();
-  g.moveTo(x + inset * 0.7, y + slopeH * 0.68);
-  g.lineTo(x + cellSize - inset * 0.7, y + slopeH * 0.68);
-  g.lineTo(x + cellSize - inset, bottomY);
-  g.lineTo(x + inset, bottomY);
-  g.closePath();
-  g.fillStyle(CLIFF_DARK, 0.4);
-  g.fillPath();
-
-  // Лёгкие диагональные бороздки вдоль ската.
-  const grooves = 2 + Math.floor(cellHash(col, row) * 2);
-  for (let k = 0; k < grooves; k++) {
-    const t = (k + 1) / (grooves + 1);
-    const gx = x + 8 + t * (cellSize - 16) + (cellHash(col * 5 + k, row * 3 - k) - 0.5) * 6;
-    const gy = y + 3 + cellHash(col * 9 - k, row * 2 + k) * 3;
-    g.lineStyle(1.4, CLIFF_INK, 0.22);
-    g.lineBetween(gx, gy, gx + (t - 0.5) * -4, y + slopeH - 2);
+    const kind = hash2(i, 23, 313);
+    if (kind < 0.62) {
+      // Мягкие пучки травинок
+      g.lineStyle(1.5, 0x8fe87e, 0.72);
+      g.lineBetween(wx, wy, wx - 1.5, wy - 4);
+      g.lineBetween(wx + 2.5, wy, wx + 3.5, wy - 3.5);
+    } else if (kind < 0.88) {
+      const petals = [0xff8fc8, 0xb89cff, 0xfff0a0, 0xffb07a, 0x9be8ff];
+      drawFlower(g, wx, wy, petals[i % petals.length], 2.4);
+    } else if (kind < 0.96) {
+      drawMushroom(g, wx, wy, 0.72 + hash2(i, 29, 317) * 0.25);
+    } else {
+      g.fillStyle(0xfffbe0, 0.85);
+      g.fillCircle(wx, wy, 1.5);
+    }
   }
-
-  // Камешки в грунте.
-  for (let k = 0; k < 2; k++) {
-    const rx = x + 12 + cellHash(col * 3 + k, row * 7 + k) * (cellSize - 24);
-    const ry = y + 5 + cellHash(col * 9 - k, row * 2 + k) * Math.max(2, slopeH * 0.5);
-    g.fillStyle(0xf0c088, 0.65);
-    g.fillEllipse(rx, ry, 4.5, 2.8);
-    g.lineStyle(1, CLIFF_INK, 0.28);
-    g.strokeEllipse(rx, ry, 4.5, 2.8);
-  }
-
-  // Мягкая травяная кромка сверху (округлые листочки вместо острых зубцов).
-  for (let k = 0; k < 5; k++) {
-    const tx = x + 5 + k * ((cellSize - 10) / 4) + (cellHash(col + k, row) - 0.5) * 3;
-    const tw = 8 + cellHash(col, row + k) * 3;
-    const th = 3.5 + cellHash(col + k * 2, row + k) * 1.8;
-    g.fillStyle(CLIFF_GRASS, 1);
-    g.fillEllipse(tx, y + 0.5, tw, th + 2);
-  }
-  g.fillStyle(CLIFF_GRASS_LIGHT, 0.75);
-  for (let k = 0; k < 4; k++) {
-    const tx = x + 8 + k * ((cellSize - 16) / 3);
-    g.fillEllipse(tx, y + 0.2, 5, 2.2);
-  }
-
-  // Тонкая мягкая обводка только по бокам и подошве (без жёсткой рамки).
-  g.lineStyle(1.5, CLIFF_INK, 0.45);
-  g.beginPath();
-  g.moveTo(x + 1, y + 1);
-  g.lineTo(x + inset, bottomY);
-  g.lineTo(x + cellSize - inset, bottomY);
-  g.lineTo(x + cellSize - 1, y + 1);
-  g.strokePath();
-  g.lineStyle(1.2, CLIFF_INK, 0.28);
-  g.lineBetween(x + inset * 0.4, bottomY + 1, x + cellSize - inset * 0.4, bottomY + 1);
 }
 
 /**
- * Рисует процедурный объёмный рельеф карты в мультяшном фентезийном стиле:
- * яркие платформы травы с обводкой, обрывы-скалы, тропинка с камешками,
- * цветы/грибы/кристаллы. Чисто визуальный слой — геймплей не меняется.
+ * Рисует бесшовное мультяшное плато травы, приподнятое над коричневой дорогой:
+ * единые скруглённые острова, 2.5D перепад высоты на всех 4 краях,
+ * и зелёный фон под энциклопедией, магазином и прудом.
  */
 export function drawVolumetricMap(
   scene: Phaser.Scene,
@@ -510,97 +629,14 @@ export function drawVolumetricMap(
   blockedCells: MapCell[],
 ): void {
   const blocked = new Set(blockedCells.map((c) => cellKey(c.col, c.row)));
-  const isBuildable = (col: number, row: number) =>
+  const isRoadCell = (col: number, row: number) =>
     col >= 0 &&
     row >= 0 &&
     col < cols &&
     row < rows &&
-    !blocked.has(cellKey(col, row));
+    blocked.has(cellKey(col, row)) &&
+    !isPlateauFeatureCell(col, row);
 
-  // 0. Процедурная текстура-основа (плоские мультяшные оттенки травы/земли).
-  buildTerrainTexture(scene, cellSize, cols, rows, blocked);
-
-  const g = scene.add.graphics();
-  g.setDepth(1.05);
-
-  // 1. Детали нижнего уровня: клетки тропинки/запретных зон.
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      if (isBuildable(col, row) || isPondCell(col, row)) continue;
-      const x = col * cellSize;
-      const y = row * cellSize;
-      drawPathDetails(g, x, y, col, row);
-    }
-  }
-
-  // 2. Мягкие мультяшные тени под приподнятыми платформами.
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      if (!isBuildable(col, row)) continue;
-      const x = col * cellSize;
-      const y = row * cellSize;
-      const elev = cellElevation(col, row);
-      // Тень падает только на дорогу (не на соседнюю травяную платформу).
-      if (row + 1 < rows && !isBuildable(col, row + 1) && !isPondCell(col, row + 1)) {
-        g.fillStyle(0x1e5a4a, 0.16);
-        g.fillRoundedRect(x + 5, y + cellSize + 1, cellSize, elev + 2, 4);
-      }
-      if (col + 1 < cols && !isBuildable(col + 1, row) && !isPondCell(col + 1, row)) {
-        g.fillStyle(0x1e5a4a, 0.12);
-        g.fillRect(x + cellSize, y + 6, 3, cellSize);
-      }
-    }
-  }
-
-  // 3. Торцы («обрыв») платформ — только там, где снизу нет такой же платформы.
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      if (!isBuildable(col, row)) continue;
-      if (isBuildable(col, row + 1)) continue;
-      if (row + 1 >= rows) continue;
-      if (isPondCell(col, row + 1)) continue;
-      drawCliff(
-        g,
-        col * cellSize,
-        row * cellSize + cellSize,
-        cellSize,
-        cellElevation(col, row),
-        col,
-        row,
-      );
-    }
-  }
-
-  // 4. Верхние грани платформ: обводка по внешнему краю, блики и декор.
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      if (!isBuildable(col, row)) continue;
-      const x = col * cellSize;
-      const y = row * cellSize;
-
-      // Внутренний свет сверху-слева.
-      g.fillStyle(0xe6ffc2, 0.35);
-      g.fillRect(x + 2, y + 2, cellSize - 4, 2.5);
-      g.fillStyle(0xffffff, 0.22);
-      g.fillRect(x + 2, y + 2, 2.5, cellSize - 4);
-      g.fillStyle(0x1e6a4a, 0.1);
-      g.fillRect(x + 2, y + cellSize - 5, cellSize - 4, 3);
-      g.fillRect(x + cellSize - 5, y + 2, 3, cellSize - 4);
-
-      drawGrassDetails(g, x, y, col, row);
-
-      // Толстая мультяшная обводка там, где платформа граничит с тропинкой/краем.
-      const openTop = !isBuildable(col, row - 1);
-      const openLeft = !isBuildable(col - 1, row);
-      const openRight = !isBuildable(col + 1, row);
-      const openBottom = !isBuildable(col, row + 1);
-      g.lineStyle(2, INK_GRASS, 0.55);
-      if (openTop) g.lineBetween(x + 1, y + 1, x + cellSize - 1, y + 1);
-      if (openLeft) g.lineBetween(x + 1, y + 1, x + 1, y + cellSize - 1);
-      if (openRight) g.lineBetween(x + cellSize - 1, y + 1, x + cellSize - 1, y + cellSize - 1);
-      if (openBottom) {
-        g.lineBetween(x + 1, y + cellSize - 1, x + cellSize - 1, y + cellSize - 1);
-      }
-    }
-  }
+  // Бесшовный террейн + terrain_grass_overlay (уже включают детали дороги и луга)
+  buildTerrainTextures(scene, cellSize, cols, rows, isRoadCell);
 }

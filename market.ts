@@ -7,8 +7,9 @@ import { createCurvedTitle } from "./ui/CurvedTitle";
 export class Market {
   public container!: Phaser.GameObjects.Container;
 
-  private readonly MENU_WIDTH = 512;
-  private readonly MENU_HEIGHT = 336;
+  private readonly UI_SCALE = 1.3;
+  private readonly MENU_WIDTH = Math.round(512 * 1.3);
+  private readonly MENU_HEIGHT = Math.round(336 * 1.3);
   private readonly MENU_BOTTOM_MARGIN = 20;
 
   constructor(private scene: MainScene) {
@@ -45,7 +46,8 @@ export class Market {
         ) => e.stopPropagation(),
       );
 
-    // Фон — деревянная панель через nineslice под 512×336
+    // Фон — деревянная панель через nineslice (+30%)
+    const bgCorner = Math.round(70 * this.UI_SCALE);
     const bg = this.scene.add.nineslice(
       0,
       0,
@@ -53,44 +55,45 @@ export class Market {
       "woodButtonClear",
       this.MENU_WIDTH,
       this.MENU_HEIGHT,
-      70,
-      70,
-      70,
-      70,
+      bgCorner,
+      bgCorner,
+      bgCorner,
+      bgCorner,
     );
 
-    // Баннер-заголовок (выступает за края панели сверху)
+    // Баннер-заголовок (+30%)
     const banner = this.scene.add.image(
       0,
-      -this.MENU_HEIGHT / 2 + 10,
+      -this.MENU_HEIGHT / 2 + Math.round(10 * this.UI_SCALE),
       "ui_v2",
       "greenBanner1",
     );
-    banner.setScale(0.55);
+    banner.setScale(0.55 * this.UI_SCALE);
 
     const title = createCurvedTitle(
       this.scene,
       0,
-      -this.MENU_HEIGHT / 2 + 17,
+      -this.MENU_HEIGHT / 2 + Math.round(17 * this.UI_SCALE),
       "МАГАЗИН УЛУЧШЕНИЙ",
-      800,
+      Math.round(800 * this.UI_SCALE),
       0.3,
       false,
-      "18px",
+      `${Math.round(18 * this.UI_SCALE)}px`,
       "#ffffff",
       "#1f3d1f",
-      4,
+      5,
     );
 
-    // Кнопка закрытия (в правом верхнем углу внутри панели)
+    // Кнопка закрытия (+30%)
+    const closeSize = Math.round(36 * this.UI_SCALE);
     const btnClose = this.scene.add
       .image(
-        this.MENU_WIDTH / 2 - 7,
-        -this.MENU_HEIGHT / 2 + 7,
+        this.MENU_WIDTH / 2 - Math.round(7 * this.UI_SCALE),
+        -this.MENU_HEIGHT / 2 + Math.round(7 * this.UI_SCALE),
         "ui_v2",
         "squareButtonWoodClose",
       )
-      .setDisplaySize(36, 36)
+      .setDisplaySize(closeSize, closeSize)
       .setInteractive({ useHandCursor: true })
       .on("pointerdown", () => this.hide())
       .on("pointerover", () => btnClose.setTint(0xdddddd))
@@ -100,9 +103,9 @@ export class Market {
 
     const cols = 4;
     const rows = 4;
-    const cellSize = 48;
-    const spacingX = 90;
-    const spacingY = 56;
+    const cellSize = Math.round(48 * this.UI_SCALE);
+    const spacingX = Math.round(90 * this.UI_SCALE);
+    const spacingY = Math.round(56 * this.UI_SCALE);
     const startX = -((cols - 1) * spacingX) / 2;
     const startY = -((rows - 1) * spacingY) / 2.25;
 
@@ -155,7 +158,7 @@ export class Market {
 
       const slotFrame = this.scene.add
         .image(slotX, slotY, "ui_v2", "squareButtonWoodWithoutBg")
-        .setDisplaySize(cellSize + 2, cellSize + 2);
+        .setDisplaySize(cellSize + 3, cellSize + 3);
       slotFrames.push(slotFrame);
 
       const frameName = itemFrames[i];
@@ -164,7 +167,7 @@ export class Market {
 
         const frame = this.scene.textures.getFrame("icon", frameName);
         const maxDim = frame ? Math.max(frame.width, frame.height) : 128;
-        const baseScale = 40 / maxDim;
+        const baseScale = Math.round(40 * this.UI_SCALE) / maxDim;
 
         iconImg.setScale(baseScale);
         iconImg.setData("baseScale", baseScale);

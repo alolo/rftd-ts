@@ -6,6 +6,7 @@ import type { Enemy } from "../enemies/enemy";
 import { ActionButton } from "./ActionButton";
 import { attachTooltip } from "../tooltip";
 import { UI_SCALE } from "../uiScale";
+import { MOBS_ATLAS_KEY } from "../enemies/mobGenerator/MobTextures";
 
 export class SidePanelUI {
   public container!: Phaser.GameObjects.Container;
@@ -19,6 +20,11 @@ export class SidePanelUI {
   public abilityDescText: string = "";
   private lastRenderedLevel = -1;
   private lastRenderedVariant = -1;
+  private lastCachedIconKey = "";
+  private lastCachedTitle = "";
+  private lastCachedInfo = "";
+  private lastCachedAbilityLabel = "";
+  private lastCachedAbilityColor = "";
   public abilityLabelText!: Phaser.GameObjects.Text;
   public targetModeBtnText!: ActionButton;
   public btnRandomMerge!: ActionButton;
@@ -535,6 +541,9 @@ export class SidePanelUI {
   public close() {
     this.lastRenderedLevel = -1;
     this.lastRenderedVariant = -1;
+    this.lastCachedIconKey = "";
+    this.lastCachedTitle = "";
+    this.lastCachedInfo = "";
     if (this.scene.interaction.selectedInformerTower) {
       this.container.setVisible(false);
       this.scene.interaction.selectedInformerTower = null;
@@ -549,7 +558,9 @@ export class SidePanelUI {
     this.towerIconGroup.setVisible(true);
     this.towerIconImage.anims.stop();
     const textureName = `${tower.level}_${tower.variant}`;
-    if (this.scene.textures.exists("towers")) {
+    const iconCacheKey = `towers:${textureName}`;
+    if (iconCacheKey !== this.lastCachedIconKey && this.scene.textures.exists("towers")) {
+      this.lastCachedIconKey = iconCacheKey;
       this.towerIconImage.setTexture("towers", textureName);
       const frame = this.scene.textures.getFrame("towers", textureName);
       if (frame) {
@@ -558,21 +569,30 @@ export class SidePanelUI {
       }
     }
 
-    this.towerTitleText.setText(
-      `${tower.towerName.toUpperCase()}\nУР. ${tower.level}`,
-    );
-
+    const titleStr = `${tower.towerName.toUpperCase()}\nУР. ${tower.level}`;
     const dmgStr = tower.getDamageDisplay();
     const fireRateSec = (tower.getFireRate() / 1000).toFixed(2);
     const dmgTypeName = Tower.DAMAGE_TYPES[tower.damageType] || "Обычный";
-
-    this.towerInfoText.setText(
+    const infoStr =
       `Урон: ${dmgStr}\n` +
-        `Тип: ${dmgTypeName}\n` +
-        `Дальность: ${tower.getRange()}\n` +
-        `Скор. атаки: ${fireRateSec}с`,
-    );
-    this.centerText();
+      `Тип: ${dmgTypeName}\n` +
+      `Дальность: ${tower.getRange()}\n` +
+      `Скор. атаки: ${fireRateSec}с`;
+
+    let textChanged = false;
+    if (titleStr !== this.lastCachedTitle) {
+      this.lastCachedTitle = titleStr;
+      this.towerTitleText.setText(titleStr);
+      textChanged = true;
+    }
+    if (infoStr !== this.lastCachedInfo) {
+      this.lastCachedInfo = infoStr;
+      this.towerInfoText.setText(infoStr);
+      textChanged = true;
+    }
+    if (textChanged) {
+      this.centerText();
+    }
 
     this.targetModeBtnText.setVisible(true);
     this.btnRandomMerge.setVisible(true);
@@ -582,17 +602,19 @@ export class SidePanelUI {
       tower.level === 6 && this.scene.inventory.getItemCount("reroll") > 0,
     );
 
-    if (tower.specialDesc) {
-      this.abilityIcon.setVisible(true);
-      this.abilityLabelText.setText("Умение (наведи)");
-      this.abilityLabelText.setColor("#ffd700");
-      this.abilityDescText = tower.specialDesc;
-    } else {
-      this.abilityIcon.setVisible(true);
-      this.abilityLabelText.setText("нет умений");
-      this.abilityLabelText.setColor("#ffffff");
-      this.abilityDescText = "У этой башни нет особых способностей";
+    const abilityLabel = tower.specialDesc ? "Умение (наведи)" : "нет умений";
+    const abilityColor = tower.specialDesc ? "#ffd700" : "#ffffff";
+    this.abilityIcon.setVisible(true);
+    if (abilityLabel !== this.lastCachedAbilityLabel) {
+      this.lastCachedAbilityLabel = abilityLabel;
+      this.abilityLabelText.setText(abilityLabel);
     }
+    if (abilityColor !== this.lastCachedAbilityColor) {
+      this.lastCachedAbilityColor = abilityColor;
+      this.abilityLabelText.setColor(abilityColor);
+    }
+    this.abilityDescText =
+      tower.specialDesc ?? "У этой башни нет особых способностей";
   }
 
   private renderInformerInfo(level: number, variant: number) {
@@ -658,22 +680,27 @@ export class SidePanelUI {
 
   private renderEnemyInfo(enemy: Enemy) {
     this.towerIconGroup.setVisible(true);
-    const mobKey = `mob_${enemy.studioMobId}_front`;
+    const mobFrame = `mob_${enemy.studioMobId}_front_0`;
+    const mobCacheKey = `${MOBS_ATLAS_KEY}:${mobFrame}`;
 
-    if (this.scene.textures.exists(mobKey)) {
-      this.towerIconImage.anims.stop();
-      this.towerIconImage.setTexture(mobKey, `${mobKey}_0`);
-      const frame = this.scene.textures.getFrame(mobKey, `${mobKey}_0`);
-      if (frame) {
-        const maxDim = Math.max(frame.width, frame.height);
-        this.towerIconImage.setScale(120 / maxDim);
+    if (mobCacheKey !== this.lastCachedIconKey) {
+      this.lastCachedIconKey = mobCacheKey;
+      const atlasTex = this.scene.textures.get(MOBS_ATLAS_KEY);
+      if (atlasTex && atlasTex.has(mobFrame)) {
+        this.towerIconImage.anims.stop();
+        this.towerIconImage.setTexture(MOBS_ATLAS_KEY, mobFrame);
+        const frame = this.scene.textures.getFrame(MOBS_ATLAS_KEY, mobFrame);
+        if (frame) {
+          const maxDim = Math.max(frame.width, frame.height);
+          this.towerIconImage.setScale(120 / maxDim);
+        }
+      } else {
+        this.towerIconImage.setTexture("towers", "1_1");
       }
-    } else {
-      this.towerIconImage.setTexture("towers", "1_1");
     }
 
     const statusText = enemy.isDead ? " (мёртв)" : "";
-    this.towerTitleText.setText(`${enemy.displayName}${statusText}`);
+    const titleStr = `${enemy.displayName}${statusText}`;
 
     const resists = enemy.getResistances();
     const weakArr: string[] = [];
@@ -698,15 +725,27 @@ export class SidePanelUI {
     const spdStr = baseSpd === curSpd ? `${baseSpd}` : `${baseSpd} (${curSpd})`;
 
     const immuneLine = enemy.isImmuneToSlow ? "\nИммунитет к замедлению" : "";
-
-    this.towerInfoText.setText(
+    const infoStr =
       `HP: ${displayHp} / ${enemy.maxHp}\n` +
-        `Скорость: ${spdStr}\n` +
-        `Уязвимость: ${weakStr}\n` +
-        `Сопротивление: ${resistStr}` +
-        immuneLine,
-    );
-    this.centerText();
+      `Скорость: ${spdStr}\n` +
+      `Уязвимость: ${weakStr}\n` +
+      `Сопротивление: ${resistStr}` +
+      immuneLine;
+
+    let textChanged = false;
+    if (titleStr !== this.lastCachedTitle) {
+      this.lastCachedTitle = titleStr;
+      this.towerTitleText.setText(titleStr);
+      textChanged = true;
+    }
+    if (infoStr !== this.lastCachedInfo) {
+      this.lastCachedInfo = infoStr;
+      this.towerInfoText.setText(infoStr);
+      textChanged = true;
+    }
+    if (textChanged) {
+      this.centerText();
+    }
 
     this.targetModeBtnText.setVisible(false);
     this.btnRandomMerge.setVisible(false);

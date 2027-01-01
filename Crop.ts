@@ -1,5 +1,6 @@
 import * as Phaser from "phaser";
 import type { CropType } from "./economy";
+import { FX_ATLAS_KEY } from "./fxAtlas";
 
 export class Crop {
   public type: CropType;
@@ -10,8 +11,7 @@ export class Crop {
   }
 
   private container: Phaser.GameObjects.Container;
-  private auraGraphic: Phaser.GameObjects.Graphics; // Добавили графику для ауры
-  private cellSize: number;
+  private auraImage: Phaser.GameObjects.Image;
 
   constructor(
     scene: Phaser.Scene,
@@ -21,12 +21,11 @@ export class Crop {
     cellSize: number,
   ) {
     this.type = type;
-    this.cellSize = cellSize;
 
-    // 1. Создаем графику ауры
-    this.auraGraphic = scene.add.graphics();
+    this.auraImage = scene.add
+      .image(0, 10, FX_ATLAS_KEY, "crop_aura_sel")
+      .setVisible(false);
 
-    // --- КАРТИНКА ОВОЩА ---
     const cropImage = scene.add.image(0, 0, type);
     cropImage.setOrigin(0.5);
 
@@ -37,39 +36,16 @@ export class Crop {
       cropImage.setScale(scale);
     }
 
-    // Рисуем ауру в "обычном" (невыделенном) состоянии при создании
-    this.drawAura(false);
-
-    // 2. Упаковываем: сначала аура (чтобы была под землей), затем сама картинка
     this.container = scene.add.container(
       col * cellSize + cellSize / 2,
       row * cellSize + cellSize / 2,
-      [this.auraGraphic, cropImage],
+      [this.auraImage, cropImage],
     );
     this.container.setDepth(4);
   }
 
-  private drawAura(isSelected: boolean) {
-    if (!this.auraGraphic) return;
-
-    this.auraGraphic.clear();
-
-    const glowX = 0;
-    const glowY = 10;
-
-    if (isSelected) {
-      this.auraGraphic.lineStyle(2, 0xffff00, 1);
-      this.auraGraphic.strokeEllipse(
-        glowX,
-        glowY,
-        this.cellSize * 1,
-        this.cellSize * 0.4,
-      );
-    }
-  }
-
   public setSelected(isSelected: boolean) {
-    this.drawAura(isSelected);
+    this.auraImage.setVisible(isSelected);
   }
 
   public destroy() {

@@ -157,11 +157,15 @@ export class InteractionManager {
     const currentTower = grid[row][col];
 
     if (this.isWaitingForMergeTarget) {
+      if (currentTower instanceof Tower) currentTower.triggerClickPop();
       this.handleTargetedMerge(col, row, currentTower);
       return;
     }
 
     if (currentTower !== null) {
+      if (currentTower instanceof Tower) {
+        currentTower.triggerClickPop();
+      }
       const prevCoords = this.selectedCoords;
 
       const now = this.scene.time.now;
@@ -503,6 +507,17 @@ export class InteractionManager {
     this.scene.rangeCircle.setVisible(false);
     this.scene.abilityRangeCircle.setVisible(false);
     if (this.scene.multiSelectText) this.scene.multiSelectText.setText("");
+  }
+
+  public handleTowerMutated(col: number, row: number) {
+    const isPrimary =
+      this.selectedCoords?.col === col && this.selectedCoords?.row === row;
+    const inMulti = this.multiSelectedTowers.some(
+      (p) => p.col === col && p.row === row,
+    );
+    if (isPrimary || inMulti) {
+      this.deselectTower();
+    }
   }
 
   public closeAllInGameMenus() {

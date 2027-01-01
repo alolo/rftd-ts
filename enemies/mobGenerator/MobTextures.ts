@@ -3,94 +3,84 @@ import { drawMobFrame } from "./mobDrawers";
 
 export const FRAME_SIZE = 64;
 export const FRAME_COUNT = 4;
+export const MOBS_ATLAS_KEY = "mobs_atlas";
 
 export const STUDIO_MOB_IDS = Array.from({ length: 40 }, (_, i) => i + 1);
 
 type Direction = "front" | "side" | "back";
 
-function createMobSheet(
-  mobId: number,
-  direction: Direction,
-): HTMLCanvasElement {
-  const sheet = document.createElement("canvas");
-  sheet.width = FRAME_SIZE * FRAME_COUNT;
-  sheet.height = FRAME_SIZE;
-  const sheetCtx = sheet.getContext("2d");
-  if (!sheetCtx) return sheet;
-  sheetCtx.imageSmoothingEnabled = false;
+const DIRECTIONS: Direction[] = ["side", "front", "back"];
+const STRIPS_PER_ROW = 8; // 8 * (4 * 64) = 2048px
 
-  const temp = document.createElement("canvas");
-  temp.width = FRAME_SIZE;
-  temp.height = FRAME_SIZE;
-  const tempCtx = temp.getContext("2d");
-  if (!tempCtx) return sheet;
-  tempCtx.imageSmoothingEnabled = false;
+export function registerMobTextures(scene: Phaser.Scene) {
+  if (scene.textures.exists(MOBS_ATLAS_KEY)) return;
 
-  for (let frame = 0; frame < FRAME_COUNT; frame++) {
-    drawMobFrame(tempCtx, mobId, frame, { clear: true, direction });
-    sheetCtx.drawImage(temp, frame * FRAME_SIZE, 0);
-  }
+  const totalStrips = STUDIO_MOB_IDS.length * DIRECTIONS.length; // 120
+  const rows = Math.ceil(totalStrips / STRIPS_PER_ROW); // 15
+  const atlasW = STRIPS_PER_ROW * FRAME_SIZE * FRAME_COUNT; // 2048
+  const atlasH = rows * FRAME_SIZE; // 960
 
-  return sheet;
-}
-
-function registerTexture(
-  scene: Phaser.Scene,
-  mobId: number,
-  direction: Direction,
-): void {
-  const key = `mob_${mobId}_${direction}`;
-  const animKey = `${key}_walk`;
-
-  if (scene.textures.exists(key)) return;
-
-  const sheet = createMobSheet(mobId, direction);
-  const texture = scene.textures.addCanvas(key, sheet);
-  if (!texture) {
-    console.warn(`[MobTextures] Не удалось создать ${key}`);
+  const atlasTex = scene.textures.createCanvas(MOBS_ATLAS_KEY, atlasW, atlasH);
+  if (!atlasTex) {
+    console.error("[MobTextures] Failed to create mobs_atlas CanvasTexture");
     return;
   }
 
-  for (let frame = 0; frame < FRAME_COUNT; frame++) {
-    texture.add(
-      `${key}_${frame}`,
-      0,
-      frame * FRAME_SIZE,
-      0,
-      FRAME_SIZE,
-      FRAME_SIZE,
-    );
-  }
+  const atlasCtx = atlasTex.getContext();
+  atlasCtx.imageSmoothingEnabled = false;
+  atlasCtx.clearRect(0, 0, atlasW, atlasH);
 
-  if (!scene.anims.exists(animKey)) {
-    scene.anims.create({
-      key: animKey,
-      frames: [0, 1, 2, 3].map((i) => ({ key, frame: `${key}_${i}` })),
-      frameRate: 8,
-      repeat: -1,
-    });
-  }
-}
+  const scratch = document.createElement("canvas");
+  scratch.width = FRAME_SIZE;
+  scratch.height = FRAME_SIZE;
+  const scratchCtx = scratch.getContext("2d");
+  if (!scratchCtx) return;
+  scratchCtx.imageSmoothingEnabled = false;
 
-export function registerMobTextures(scene: Phaser.Scene) {
+  let stripIdx = 0;
   let created = 0;
   let failed = 0;
+
   for (const mobId of STUDIO_MOB_IDS) {
-    for (const direction of ["side", "front", "back"] as Direction[]) {
+    for (const direction of DIRECTIONS) {
+      const col = stripIdx % STRIPS_PER_ROW;
+      const row = Math.floor(stripIdx / STRIPS_PER_ROW);
+      const baseX = col * FRAME_SIZE * FRAME_COUNT;
+      const baseY = row * FRAME_SIZE;
+      stripIdx++;
+
+      const key = `mob_${mobId}_${direction}`;
+      const animKey = `${key}_walk`;
+
       try {
-        const before = scene.textures.exists(`mob_${mobId}_${direction}`);
-        registerTexture(scene, mobId, direction);
-        const after = scene.textures.exists(`mob_${mobId}_${direction}`);
-        if (after && !before) created++;
-        else if (!after) {
-          failed++;
-          console.warn(`[MobTextures] NOT CREATED: mob_${mobId}_${direction}`);
+        for (let frame = 0; frame < FRAME_COUNT; frame++) {
+          drawMobFrame(scratchCtx, mobId, frame, { clear: true, direction });
+          const fx = baseX + frame * FRAME_SIZE;
+          atlasCtx.drawImage(scratch, fx, baseY);
+          atlasTex.add(`${key}_${frame}`, 0, fx, baseY, FRAME_SIZE, FRAME_SIZE);
         }
+
+        if (!scene.anims.exists(animKey)) {
+          scene.anims.create({
+            key: animKey,
+            frames: [0, 1, 2, 3].map((i) => ({
+              key: MOBS_ATLAS_KEY,
+              frame: `${key}_${i}`,
+            })),
+            frameRate: 8,
+            repeat: -1,
+          });
+        }
+        created++;
       } catch (e) {
         failed++;
         console.error(`[MobTextures] FAILED ${mobId}_${direction}:`, e);
       }
     }
   }
-  console.log(`[MobTextures] Created: ${created}, Failed: ${failed}, Total textures: ${scene.textures.getTextureKeys().filter((k) => k.startsWith("mob_")).length}`);
+
+  atlasTex.refresh();
+  console.log(
+    `[MobTextures] Packed ${created} strips (${failed} failed) into ${MOBS_ATLAS_KEY} (${atlasW}x${atlasH})`,
+  );
 }

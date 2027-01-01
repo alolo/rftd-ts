@@ -1,11 +1,14 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "../main";
-import { attachTooltip } from "../tooltip";
+import { attachTooltipWithAction } from "../tooltip";
+import { FX_ATLAS_KEY } from "../fxAtlas";
 
 export class MapBuildingsUI {
   private scene: MainScene;
-  private marketAura!: Phaser.GameObjects.Graphics;
-  private informerAura!: Phaser.GameObjects.Graphics;
+  private marketAura!: Phaser.GameObjects.Image;
+  private informerAura!: Phaser.GameObjects.Image;
+  private lastMarketSelected: boolean | null = null;
+  private lastInformerSelected: boolean | null = null;
 
   constructor(scene: MainScene) {
     this.scene = scene;
@@ -18,18 +21,18 @@ export class MapBuildingsUI {
 
   public update() {
     if (this.marketAura && this.scene.market) {
-      this.drawBuildingAura(
-        this.marketAura,
-        128,
-        this.scene.market.isVisible(),
-      );
+      const sel = this.scene.market.isVisible();
+      if (sel !== this.lastMarketSelected) {
+        this.lastMarketSelected = sel;
+        this.marketAura.setFrame(sel ? "bld_aura_1" : "bld_aura_0");
+      }
     }
     if (this.informerAura && this.scene.informer) {
-      this.drawBuildingAura(
-        this.informerAura,
-        64,
-        this.scene.informer.isVisible(),
-      );
+      const sel = this.scene.informer.isVisible();
+      if (sel !== this.lastInformerSelected) {
+        this.lastInformerSelected = sel;
+        this.informerAura.setFrame(sel ? "bld_aura_1" : "bld_aura_0");
+      }
     }
   }
 
@@ -37,9 +40,8 @@ export class MapBuildingsUI {
     const mx = 22.5 * this.scene.CELL_SIZE;
     const my = 6 * this.scene.CELL_SIZE;
 
-    this.marketAura = this.scene.add.graphics();
-    this.marketAura.setPosition(mx + 64, my + 105);
-    this.drawBuildingAura(this.marketAura, 128, false);
+    this.marketAura = this.scene.add
+      .image(mx + 64, my + 105, FX_ATLAS_KEY, "bld_aura_0");
 
     const marketImg = this.scene.add.image(mx + 64, my + 128, "market");
     marketImg.setOrigin(0.5, 1);
@@ -48,7 +50,7 @@ export class MapBuildingsUI {
     const mScaleX = marketImg.scaleX;
     const mScaleY = marketImg.scaleY;
 
-    this.scene.add.container(0, 0, [this.marketAura, marketImg]).setDepth(2);
+    this.scene.add.container(0, 0, [this.marketAura, marketImg]).setDepth(3.8);
     const marketZone = this.scene.add
       .zone(mx, my, 128, 128)
       .setOrigin(0, 0)
@@ -75,17 +77,11 @@ export class MapBuildingsUI {
       });
     });
 
-    attachTooltip(this.scene, marketZone, "Магазин улучшений");
-
-    marketZone.on(
-      "pointerdown",
-      (
-        _p: Phaser.Input.Pointer,
-        _lx: number,
-        _ly: number,
-        e: Phaser.Types.Input.EventData,
-      ) => {
-        e.stopPropagation();
+    attachTooltipWithAction(
+      this.scene,
+      marketZone,
+      "Магазин улучшений",
+      () => {
         if (this.scene.isPaused || this.scene.isGameOver) return;
 
         this.scene.tweens.add({
@@ -98,6 +94,7 @@ export class MapBuildingsUI {
 
         this.scene.openMenu("market");
       },
+      { position: "above-target" },
     );
   }
 
@@ -105,9 +102,9 @@ export class MapBuildingsUI {
     const ix = 23 * this.scene.CELL_SIZE;
     const iy = 2 * this.scene.CELL_SIZE;
 
-    this.informerAura = this.scene.add.graphics();
-    this.informerAura.setPosition(ix + 32, iy + 60);
-    this.drawBuildingAura(this.informerAura, 70, false);
+    this.informerAura = this.scene.add
+      .image(ix + 32, iy + 60, FX_ATLAS_KEY, "bld_aura_0")
+      .setScale(70 / 128);
 
     const informerImg = this.scene.add.image(ix + 32, iy + 64, "informer");
     informerImg.setOrigin(0.5, 1);
@@ -118,7 +115,7 @@ export class MapBuildingsUI {
 
     this.scene.add
       .container(0, 0, [this.informerAura, informerImg])
-      .setDepth(2);
+      .setDepth(3.8);
     const informerZone = this.scene.add
       .zone(ix, iy, 64, 64)
       .setOrigin(0, 0)
@@ -145,17 +142,11 @@ export class MapBuildingsUI {
       });
     });
 
-    attachTooltip(this.scene, informerZone, "Энциклопедия башен");
-
-    informerZone.on(
-      "pointerdown",
-      (
-        _p: Phaser.Input.Pointer,
-        _lx: number,
-        _ly: number,
-        e: Phaser.Types.Input.EventData,
-      ) => {
-        e.stopPropagation();
+    attachTooltipWithAction(
+      this.scene,
+      informerZone,
+      "Энциклопедия башен",
+      () => {
         if (this.scene.isPaused || this.scene.isGameOver) return;
 
         this.scene.tweens.add({
@@ -169,33 +160,7 @@ export class MapBuildingsUI {
         this.scene.interaction.closeAllInGameMenus();
         this.scene.informer.show();
       },
+      { position: "above-target" },
     );
-  }
-
-  private drawBuildingAura(
-    graphics: Phaser.GameObjects.Graphics,
-    width: number,
-    isSelected: boolean,
-  ) {
-    graphics.clear();
-
-    const shadowColor = 0x0a0a0a;
-
-    if (isSelected) {
-      graphics.fillStyle(shadowColor, 0.4);
-      graphics.fillEllipse(0, 0, width * 1, width * 0.3);
-
-      graphics.fillStyle(shadowColor, 0.7);
-      graphics.fillEllipse(0, 0, width * 0.85, width * 0.3);
-
-      graphics.lineStyle(2, 0xffff00, 1);
-      graphics.strokeEllipse(0, 0, width * 1.0, width * 0.3);
-    } else {
-      graphics.fillStyle(shadowColor, 0.3);
-      graphics.fillEllipse(0, 0, width * 1, width * 0.3);
-
-      graphics.fillStyle(shadowColor, 0.55);
-      graphics.fillEllipse(0, 0, width * 0.75, width * 0.3);
-    }
   }
 }

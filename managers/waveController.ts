@@ -2,6 +2,7 @@ import * as Phaser from "phaser";
 import type { MainScene } from "../main";
 import { Enemy } from "../enemies/enemy";
 import { Crop } from "../Crop";
+import { attachTooltipWithAction } from "../tooltip";
 
 export class WaveController {
   private scene: MainScene;
@@ -12,6 +13,9 @@ export class WaveController {
   private waveTimerEvent: Phaser.Time.TimerEvent | null = null;
   private spawnTimerEvent: Phaser.Time.TimerEvent | null = null;
   private currentWaveVariantId: number = 1;
+  private victoryDelayRemainingMs: number = -1;
+  private madnessMisses: number = 0;
+  private lastRetributionWave: number = -10;
 
   constructor(scene: MainScene) {
     this.scene = scene;
@@ -64,18 +68,6 @@ export class WaveController {
       .setDepth(20)
       .setVisible(false)
       .setInteractive({ useHandCursor: true })
-      .on(
-        "pointerdown",
-        (
-          _p: Phaser.Input.Pointer,
-          _lx: number,
-          _ly: number,
-          e: Phaser.Types.Input.EventData,
-        ) => {
-          e.stopPropagation();
-          this.skipPrepPhase();
-        },
-      )
       .on("pointerover", () => {
         this.scene.tweens.killTweensOf(this.skipTimerBtn);
         this.scene.tweens.add({
@@ -94,6 +86,14 @@ export class WaveController {
           ease: "Sine.easeOut",
         });
       });
+
+    attachTooltipWithAction(
+      this.scene,
+      this.skipTimerBtn,
+      "[Пробел] Начать следующую волну без ожидания",
+      () => this.skipPrepPhase(),
+      { position: "above-target" },
+    );
   }
 
   public startPrepPhase(seconds: number) {
@@ -106,6 +106,11 @@ export class WaveController {
     if (this.spawnTimerEvent) {
       this.spawnTimerEvent.destroy();
       this.spawnTimerEvent = null;
+    }
+    if (this.scene.waveManager.currentWaveIndex === 0) {
+      this.madnessMisses = 0;
+      this.lastRetributionWave = -10;
+      this.victoryDelayRemainingMs = -1;
     }
 
     this.waveInfoText.setVisible(true);
@@ -142,6 +147,7 @@ export class WaveController {
       this.scene.waveManager.currentWaveIndex,
     );
 
+    const waveNumber = this.scene.waveManager.currentWaveIndex + 1;
     this.spawnTimerEvent = this.scene.time.addEvent({
       delay: currentConfig.spawnInterval,
       repeat: currentConfig.count - 1,
@@ -150,6 +156,7 @@ export class WaveController {
           currentConfig.enemyType,
           this.currentWaveVariantId,
           currentConfig.hpMultiplier * this.scene.difficultyMultiplier,
+          waveNumber,
         );
         this.scene.waveManager.spawnedMobsCount++;
       },
@@ -165,13 +172,28 @@ export class WaveController {
     this.startWave();
   }
 
-  public update() {
-    if (this.scene.waveManager.state !== "wave") return;
+  public update(deltaMs: number = 16) {
+    if (this.scene.waveManager.state !== "wave") {
+      this.victoryDelayRemainingMs = -1;
+      return;
+    }
     const currentConfig = this.scene.waveManager.currentWave;
     if (
       this.scene.waveManager.spawnedMobsCount === currentConfig.count &&
       this.scene.enemyManager.enemies.length === 0
     ) {
+      const isFinalWave =
+        this.scene.waveManager.currentWaveIndex ===
+        this.scene.waveManager.totalWaves - 1;
+      if (isFinalWave) {
+        if (this.victoryDelayRemainingMs < 0) {
+          this.victoryDelayRemainingMs = 1100;
+          return;
+        }
+        this.victoryDelayRemainingMs -= deltaMs;
+        if (this.victoryDelayRemainingMs > 0) return;
+        this.victoryDelayRemainingMs = -1;
+      }
       this.handleWaveCompletion(currentConfig.postPause);
     }
   }
@@ -228,15 +250,30 @@ export class WaveController {
       }
     }
 
-    scene.economy.rollMarketFluctuations();
-    scene.updateMarketUI();
-
-    scene.time.delayedCall(500, () => scene.autoShowMarketPrices());
-
     if (scene.waveManager.isVictory()) {
-      scene.metaProgress.addWin(scene.currentDifficultyLevel);
+      const diff = scene.currentDifficultyLevel;
+      const isUpToHard =
+        diff === "easy" || diff === "normal" || diff === "hard";
+      const winCount = scene.isMadnessMode ? (isUpToHard ? 3 : 2) : 1;
+      scene.metaProgress.addWin(diff, winCount);
       scene.triggerGameOver(true);
     } else {
+      if (
+        scene.isMadnessMode &&
+        passedWave >= 4 &&
+        passedWave - this.lastRetributionWave >= 2
+      ) {
+        const chance = Math.min(0.65, 0.06 + this.madnessMisses * 0.06);
+        if (
+          Math.random() < chance &&
+          scene.builder.applyDivineRetribution()
+        ) {
+          this.madnessMisses = 0;
+          this.lastRetributionWave = passedWave;
+        } else {
+          this.madnessMisses++;
+        }
+      }
       this.startPrepPhase(postPause);
     }
   }

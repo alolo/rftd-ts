@@ -1,5 +1,16 @@
 import * as Phaser from "phaser";
 
+/** Смещение Y краёв изогнутого заголовка относительно его центра. */
+export function getCurvedTitleEdgeY(
+  radius: number = 2400,
+  angleSpread: number = 0.14,
+  isRainbow: boolean = true,
+): number {
+  const halfAngle = angleSpread / 2;
+  const edgeY = Math.cos(halfAngle) * radius - radius;
+  return isRainbow ? -edgeY : edgeY;
+}
+
 export function createCurvedTitle(
   scene: Phaser.Scene,
   x: number,

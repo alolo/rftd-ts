@@ -289,7 +289,10 @@ export class PauseMenu {
     return this.container.visible;
   }
 
-  public updateDifficultyText(difficultyLevel: string) {
+  public updateDifficultyText(
+    difficultyLevel: string,
+    isMadness: boolean = false,
+  ) {
     const diffNames: Record<string, string> = {
       easy: "Легкая",
       normal: "Нормальная",
@@ -300,6 +303,7 @@ export class PauseMenu {
       god: "Режим богов",
     };
     const diffName = diffNames[difficultyLevel] || "Нормальная";
-    this.diffText.setText(`Сложность: ${diffName}`);
+    const suffix = isMadness ? " [Безумие]" : "";
+    this.diffText.setText(`Сложность: ${diffName}${suffix}`);
   }
 }

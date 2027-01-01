@@ -1,7 +1,7 @@
 import * as Phaser from "phaser";
 import type { MainScene } from "../main";
 import type { CropType } from "../economy";
-import { attachTooltip } from "../tooltip";
+import { attachTooltipWithAction } from "../tooltip";
 import { UI_SCALE, uiPx, uiSize } from "../uiScale";
 
 export class TopBarUI {
@@ -20,6 +20,8 @@ export class TopBarUI {
     pineapple?: Phaser.GameObjects.Text;
   } = {};
   private speedText!: Phaser.GameObjects.Text;
+  private marketTimerText!: Phaser.GameObjects.Text;
+  private lastMarketTimerSec: number = -1;
   private burgerIsOpen = false;
   private burgerHoverScale = 1;
   private burgerPopupTimer: Phaser.Time.TimerEvent | null = null;
@@ -234,19 +236,6 @@ export class TopBarUI {
         .setDepth(20)
         .setInteractive({ useHandCursor: true });
 
-      btn.on(
-        "pointerdown",
-        (
-          _p: Phaser.Input.Pointer,
-          _lx: number,
-          _ly: number,
-          e: Phaser.Types.Input.EventData,
-        ) => {
-          e.stopPropagation();
-          def.onClick();
-        },
-      );
-
       btn.on("pointerover", () => {
         this.scene.tweens.killTweensOf(btn);
         this.scene.tweens.add({
@@ -267,7 +256,13 @@ export class TopBarUI {
         });
       });
 
-      attachTooltip(this.scene, btn, def.tooltip);
+      attachTooltipWithAction(
+        this.scene,
+        btn,
+        def.tooltip,
+        () => def.onClick(),
+        { position: "above-target" },
+      );
 
       menuBtns.push(btn);
       menuCursor += MBTN_W + MBTN_GAP;
@@ -373,28 +368,17 @@ export class TopBarUI {
   }
 
   private createBurgerButton(centerY: number) {
-    const ICON_SIZE = uiSize(32);
+    const ICON_SIZE = Math.round(uiSize(32) * 1.15);
     const ICON_BASE_SCALE = ICON_SIZE / 128;
     const btnX = this.scene.scale.width - 15 - ICON_SIZE / 2;
     const BURGER_Y_OFFSET = 60 * UI_SCALE;
+    const btnY = centerY + BURGER_Y_OFFSET;
 
     this.burgerBtn = this.scene.add
-      .image(btnX, centerY + BURGER_Y_OFFSET, "ui_v2", "squareButtonWoodBurger")
+      .image(btnX, btnY, "ui_v2", "squareButtonWoodBurger")
       .setScale(ICON_BASE_SCALE)
       .setDepth(21)
-      .setInteractive({ useHandCursor: true })
-      .on(
-        "pointerdown",
-        (
-          _p: Phaser.Input.Pointer,
-          _lx: number,
-          _ly: number,
-          e: Phaser.Types.Input.EventData,
-        ) => {
-          e.stopPropagation();
-          this.toggleBurgerPopup();
-        },
-      );
+      .setInteractive({ useHandCursor: true });
 
     this.burgerBtn.setData("baseScale", ICON_BASE_SCALE);
     this.burgerHoverScale = ICON_BASE_SCALE * 1.15;
@@ -418,11 +402,43 @@ export class TopBarUI {
       });
     });
 
-    attachTooltip(this.scene, this.burgerBtn, "[T] Цены на овощи");
+    attachTooltipWithAction(
+      this.scene,
+      this.burgerBtn,
+      "[T] Цены на овощи",
+      () => this.toggleBurgerPopup(),
+      { position: "above-target" },
+    );
+
+    this.lastMarketTimerSec = -1;
+    this.marketTimerText = this.scene.add
+      .text(
+        btnX,
+        btnY + ICON_SIZE / 2 + Math.round(4 * UI_SCALE),
+        "30с",
+        {
+          fontSize: uiPx(14),
+          color: "#ffd54f",
+          fontStyle: "bold",
+          stroke: "#000000",
+          strokeThickness: 3,
+        },
+      )
+      .setOrigin(0.5, 0)
+      .setDepth(21);
+  }
+
+  public updateMarketTimer(remainingMs: number) {
+    if (!this.marketTimerText) return;
+    const sec = Math.max(0, Math.min(30, Math.ceil(remainingMs / 1000)));
+    if (sec === this.lastMarketTimerSec) return;
+    this.lastMarketTimerSec = sec;
+    this.marketTimerText.setText(`${sec}с`);
+    this.marketTimerText.setColor(sec <= 5 ? "#ff7043" : "#ffd54f");
   }
 
   private createSpeedButton(centerY: number) {
-    const BTN_SIZE = uiSize(32);
+    const BTN_SIZE = Math.round(uiSize(32) * 1.15);
     const btnX = 15 + BTN_SIZE / 2;
     const BTN_Y_OFFSET = 60 * UI_SCALE;
 
@@ -432,7 +448,7 @@ export class TopBarUI {
 
     this.speedText = this.scene.add
       .text(0, 0, "x1", {
-        fontSize: uiPx(18),
+        fontSize: uiPx(Math.round(18 * 1.15)),
         color: "#ffffff",
         fontStyle: "bold",
         stroke: "#000000",
@@ -444,24 +460,14 @@ export class TopBarUI {
       .container(btnX, centerY + BTN_Y_OFFSET, [bg, this.speedText])
       .setSize(BTN_SIZE, BTN_SIZE)
       .setDepth(21)
-      .setInteractive({ useHandCursor: true })
-      .on(
-        "pointerdown",
-        (
-          _p: Phaser.Input.Pointer,
-          _lx: number,
-          _ly: number,
-          e: Phaser.Types.Input.EventData,
-        ) => {
-          e.stopPropagation();
-          this.scene.cycleGameSpeed();
-        },
-      );
+      .setInteractive({ useHandCursor: true });
 
-    attachTooltip(
+    attachTooltipWithAction(
       this.scene,
       speedBtn,
       () => `[F] Скорость игры: x${this.scene.gameSpeed}`,
+      () => this.scene.cycleGameSpeed(),
+      { position: "above-target" },
     );
 
     speedBtn.on("pointerover", () => bg.setTint(0xdddddd));
@@ -565,6 +571,7 @@ export class TopBarUI {
     const finalX = this.burgerBtn.x - gap - (POPUP_W * UI_SCALE) / 2 - 10;
     const finalY = this.burgerBtn.y + 50 * UI_SCALE;
 
+    this.scene.tweens.killTweensOf(this.marketPopupContainer);
     this.marketPopupContainer.setPosition(finalX + 40, finalY);
     this.marketPopupContainer.setVisible(true);
     this.marketPopupContainer.setAlpha(0);
@@ -577,6 +584,10 @@ export class TopBarUI {
       ease: "Cubic.easeOut",
     });
 
+    this.scheduleMarketPopupAutoClose(autoCloseMs);
+  }
+
+  private scheduleMarketPopupAutoClose(autoCloseMs: number) {
     if (this.burgerPopupTimer) this.burgerPopupTimer.remove(false);
     this.burgerPopupTimer = this.scene.time.addEvent({
       delay: autoCloseMs,
@@ -601,6 +612,7 @@ export class TopBarUI {
       return;
     }
 
+    this.scene.tweens.killTweensOf(this.marketPopupContainer);
     this.scene.tweens.add({
       targets: this.marketPopupContainer,
       x: this.marketPopupContainer.x + 40,
@@ -667,7 +679,11 @@ export class TopBarUI {
 
   public autoShowMarketPrices() {
     if (this.scene.isGameOver) return;
-    if (this.burgerIsOpen) return;
+    if (this.burgerIsOpen) {
+      this.updateMarketUI();
+      this.scheduleMarketPopupAutoClose(3000);
+      return;
+    }
 
     this.burgerIsOpen = true;
     const baseScale = this.burgerBtn.getData("baseScale") as number;

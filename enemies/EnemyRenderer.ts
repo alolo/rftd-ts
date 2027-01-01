@@ -1,66 +1,96 @@
 import * as Phaser from "phaser";
 import type { EnemyStats } from "./EnemyTypes";
+import { MOBS_ATLAS_KEY } from "./mobGenerator/MobTextures";
+import { FX_ATLAS_KEY, HP_FONT_KEY } from "../fxAtlas";
 
 export class EnemyRenderer {
   public sprite: Phaser.GameObjects.Sprite;
-  public hpBar: Phaser.GameObjects.Graphics;
-  public hpText: Phaser.GameObjects.Text;
-  public stunIcon: Phaser.GameObjects.Graphics;
-  public statusAura: Phaser.GameObjects.Graphics;
-  public statusParticles: Phaser.GameObjects.Graphics;
+  public hpBarBg: Phaser.GameObjects.Image;
+  public hpBarFill: Phaser.GameObjects.Image;
+  public hpText: Phaser.GameObjects.BitmapText;
+  public container?: Phaser.GameObjects.Container;
   public readonly scale: number;
   public readonly topY: number;
+  public readonly yShift: number;
+  private readonly baseSpriteSize: number;
 
+  private scene: Phaser.Scene;
   private particleTime = 0;
   private currentTint: number | null = null;
-  private auraDrawn = false;
-  private particlesDrawn = false;
-  private stunDrawn = false;
-  private stunVisible = false;
   private lastFlipX: boolean | null = null;
-  // Переиспользуемые точки звёзд оглушения (без аллокаций каждый кадр).
-  private readonly starPts: Phaser.Math.Vector2[] = [];
-  private readonly starShadowPts: Phaser.Math.Vector2[] = [];
 
   private baseKey: string;
   private currentDirection: "front" | "side" | "back" | null = null;
 
+  // Ленивые спрайты статусов (создаются только при первом наложении статуса)
+  private slowAuraImg: Phaser.GameObjects.Image | null = null;
+  private poisonAuraImg: Phaser.GameObjects.Image | null = null;
+  private burnAuraImg: Phaser.GameObjects.Image | null = null;
+  private stunAuraImg: Phaser.GameObjects.Image | null = null;
+
+  private poisonImgs: Phaser.GameObjects.Image[] | null = null;
+  private burnImgs: Phaser.GameObjects.Image[] | null = null;
+  private slowImgs: Phaser.GameObjects.Image[] | null = null;
+
+  private stunOrbitImg: Phaser.GameObjects.Image | null = null;
+  private stunStarImgs: Phaser.GameObjects.Image[] | null = null;
+  private stunVisible = false;
+
+  // Процедурные 3D-путы Мирового древа (чередование слоёв за/перед спрайтом моба)
+  private rootActive = false;
+  private rootElapsed = 0;
+  private rootTotalMs = 0;
+  private rootFlipX = false;
+  private rootTilt = 0;
+  private rootCoilCount = 2;
+  private rootBaseScaleX = 1;
+  private rootBaseScaleY = 1;
+  private rootArcStepDy = 14;
+  private rootBaseY = 0;
+  private rootGroundImg: Phaser.GameObjects.Image | null = null;
+  private rootBackImgs: Phaser.GameObjects.Image[] = [];
+  private rootFrontImgs: Phaser.GameObjects.Image[] = [];
+  private rootTipImg: Phaser.GameObjects.Image | null = null;
+  private rootLeafImgs: Phaser.GameObjects.Image[] = [];
+  private readonly ROOT_GROW_MS = 280;
+  private readonly ROOT_CINCH_MS = 110;
+  private readonly ROOT_FADE_MS = 200;
+
   constructor(scene: Phaser.Scene, stats: EnemyStats, cellSize: number) {
-    for (let i = 0; i < 10; i++) {
-      this.starPts.push(new Phaser.Math.Vector2());
-      this.starShadowPts.push(new Phaser.Math.Vector2());
-    }
+    this.scene = scene;
     this.baseKey = `mob_${stats.studioMobId}`;
     const sideKey = `${this.baseKey}_side`;
     const sideFrame = `${sideKey}_0`;
     const sideAnim = `${sideKey}_walk`;
 
-if (!scene.textures.exists(sideKey)) {
-  console.error(`[EnemyRenderer] Missing texture: ${sideKey}, using fallback`);
-  // Fallback: используем красный квадрат Phaser по умолчанию.
-  // Игра не крашится, моб выглядит как красный маркер — сразу видно, кого не хватает.
-  this.baseKey = "__DEFAULT";
-  // ↓ продолжаем инициализацию с фолбэком
-  this.scale = stats.radius ? stats.radius / 18 : 1;
-  this.topY = 0;
-  this.sprite = scene.add.sprite(0, 0, "__DEFAULT");
-  this.sprite.setTint(0xff0000);
-  this.hpBar = scene.add.graphics();
-  this.hpText = scene.add.text(0, -20, "", {
-    fontSize: "11px",
-    color: "#ffffff",
-    fontStyle: "bold",
-    stroke: "#000000",
-    strokeThickness: 3,
-  }).setOrigin(0.5);
-    this.stunIcon = scene.add.graphics();
-    this.stunIcon.setPosition(0, -34);
-    this.stunIcon.setVisible(false);
-  this.statusAura = scene.add.graphics();
-  this.statusParticles = scene.add.graphics();
-  this.sprite.setDisplaySize(cellSize * 0.5, cellSize * 0.5);
-  return;
-}
+    const atlasTex = scene.textures.get(MOBS_ATLAS_KEY);
+    const hasFrame = atlasTex && atlasTex.has(sideFrame);
+
+    if (!hasFrame) {
+      console.error(`[EnemyRenderer] Missing frame: ${sideFrame}, using fallback`);
+      this.baseKey = "__DEFAULT";
+      this.scale = stats.radius ? stats.radius / 18 : 1;
+      this.yShift = 0;
+      this.topY = 0;
+      this.baseSpriteSize = cellSize * 0.5;
+      this.sprite = scene.add.sprite(0, 0, "__DEFAULT");
+      this.sprite.setTint(0xff0000);
+      this.sprite.setDisplaySize(cellSize * 0.5, cellSize * 0.5);
+
+      this.hpBarBg = scene.add
+        .image(0, 0, FX_ATLAS_KEY, "white_px")
+        .setOrigin(0, 0)
+        .setTint(0x555555)
+        .setAlpha(0.8);
+      this.hpBarFill = scene.add
+        .image(0, 0, FX_ATLAS_KEY, "white_px")
+        .setOrigin(0, 0);
+
+      this.hpText = scene.add
+        .bitmapText(0, -20, HP_FONT_KEY, "", 11)
+        .setOrigin(0.5);
+      return;
+    }
 
     const baseRadius = 18;
     const scale = stats.radius ? stats.radius / baseRadius : 1;
@@ -68,39 +98,31 @@ if (!scene.textures.exists(sideKey)) {
     const yShift = -feetLocalY * (scale - 1);
 
     this.scale = scale;
-    this.topY = yShift - (cellSize * scale) / 2; // локальный Y верхней грани кадра спрайта
+    this.yShift = yShift;
+    this.topY = yShift - (cellSize * scale) / 2;
+    this.baseSpriteSize = cellSize * scale;
 
-    this.sprite = scene.add.sprite(0, 0, sideKey, sideFrame);
-    this.sprite.setDisplaySize(cellSize * scale, cellSize * scale);
+    this.sprite = scene.add.sprite(0, yShift, MOBS_ATLAS_KEY, sideFrame);
+    this.sprite.setDisplaySize(this.baseSpriteSize, this.baseSpriteSize);
     this.sprite.setOrigin(0.5, 0.5);
-    this.sprite.setY(yShift);
 
     if (scene.anims.exists(sideAnim)) {
       this.sprite.play(sideAnim);
       this.currentDirection = "side";
     }
 
-    this.hpBar = scene.add.graphics();
+    this.hpBarBg = scene.add
+      .image(0, yShift, FX_ATLAS_KEY, "white_px")
+      .setOrigin(0, 0)
+      .setTint(0x555555)
+      .setAlpha(0.8);
+    this.hpBarFill = scene.add
+      .image(0, yShift, FX_ATLAS_KEY, "white_px")
+      .setOrigin(0, 0);
 
     this.hpText = scene.add
-      .text(0, this.topY - 22, "", {
-        fontSize: "11px",
-        color: "#ffffff",
-        fontStyle: "bold",
-        stroke: "#000000",
-        strokeThickness: 3,
-      })
+      .bitmapText(0, this.topY - 20, HP_FONT_KEY, "", 11)
       .setOrigin(0.5);
-
-    this.stunIcon = scene.add.graphics();
-    this.stunIcon.setVisible(false);
-
-    this.statusAura = scene.add.graphics();
-    this.statusParticles = scene.add.graphics();
-
-    this.hpBar.setY(yShift);
-    this.hpText.setY(this.hpText.y + yShift);
-    this.stunIcon.setY(this.topY - 34 + yShift);
   }
 
   public setDirection(
@@ -109,20 +131,47 @@ if (!scene.textures.exists(sideKey)) {
   ): void {
     if (this.currentDirection !== direction) {
       const animKey = `${this.baseKey}_${direction}_walk`;
-      if (this.sprite.scene.anims.exists(animKey)) {
+      if (this.scene.anims.exists(animKey)) {
         this.sprite.play(animKey);
         this.currentDirection = direction;
       }
     }
 
-    // Только боковой ракурс флипается. Фронт и спина симметричны.
     const flip = direction === "side" ? flipX : false;
     if (flip !== this.lastFlipX) {
       this.lastFlipX = flip;
       this.sprite.setFlipX(flip);
     }
   }
-    public updateStatusEffects(
+
+  private addAuraSprite(frame: string, y: number): Phaser.GameObjects.Image {
+    const img = this.scene.add
+      .image(0, y, FX_ATLAS_KEY, frame)
+      .setVisible(false);
+    if (this.container) {
+      this.container.addAt(img, 0);
+    }
+    return img;
+  }
+
+  private addOverlaySprites(
+    frame: string,
+    count: number,
+  ): Phaser.GameObjects.Image[] {
+    const arr: Phaser.GameObjects.Image[] = [];
+    for (let i = 0; i < count; i++) {
+      const img = this.scene.add
+        .image(0, 0, FX_ATLAS_KEY, frame)
+        .setVisible(false);
+      if (this.container) {
+        this.container.add(img);
+      }
+      arr.push(img);
+    }
+    return arr;
+  }
+
+  public updateStatusEffects(
     delta: number,
     cellSize: number,
     status: { slow: boolean; poison: boolean; burn: boolean; stun: boolean },
@@ -130,28 +179,28 @@ if (!scene.textures.exists(sideKey)) {
     const tinted = status.slow || status.poison || status.burn;
     const any = tinted || status.stun;
 
-    // ---------- 1. Tint спрайта ----------
+    // 1. Tint спрайта
     if (tinted) {
       let r = 0;
       let g = 0;
       let b = 0;
       let n = 0;
       if (status.slow) {
-        r += 0x88;
-        g += 0xbb;
+        r += 0x44;
+        g += 0xaa;
         b += 0xff;
         n++;
       }
       if (status.poison) {
-        r += 0x88;
+        r += 0x44;
         g += 0xff;
-        b += 0x88;
+        b += 0x44;
         n++;
       }
       if (status.burn) {
         r += 0xff;
-        g += 0xaa;
-        b += 0x66;
+        g += 0x77;
+        b += 0x22;
         n++;
       }
       const tint = (((r / n) | 0) << 16) | (((g / n) | 0) << 8) | ((b / n) | 0);
@@ -165,31 +214,39 @@ if (!scene.textures.exists(sideKey)) {
       this.currentTint = null;
     }
 
-    // ---------- 2. Аура + частицы статусов ----------
-    // Чистим только те Graphics, в которых что-то было нарисовано в прошлом кадре.
-    if (this.auraDrawn) {
-      this.statusAura.clear();
-      this.auraDrawn = false;
-    }
-    if (this.particlesDrawn) {
-      this.statusParticles.clear();
-      this.particlesDrawn = false;
-    }
-    if (this.stunDrawn) {
-      this.stunIcon.clear();
-      this.stunDrawn = false;
-    }
-
     if (!any) {
+      if (this.slowAuraImg?.visible) this.slowAuraImg.setVisible(false);
+      if (this.poisonAuraImg?.visible) this.poisonAuraImg.setVisible(false);
+      if (this.burnAuraImg?.visible) this.burnAuraImg.setVisible(false);
+      if (this.stunAuraImg?.visible) this.stunAuraImg.setVisible(false);
+      if (this.poisonImgs) {
+        for (let i = 0; i < this.poisonImgs.length; i++) {
+          if (this.poisonImgs[i].visible) this.poisonImgs[i].setVisible(false);
+        }
+      }
+      if (this.burnImgs) {
+        for (let i = 0; i < this.burnImgs.length; i++) {
+          if (this.burnImgs[i].visible) this.burnImgs[i].setVisible(false);
+        }
+      }
+      if (this.slowImgs) {
+        for (let i = 0; i < this.slowImgs.length; i++) {
+          if (this.slowImgs[i].visible) this.slowImgs[i].setVisible(false);
+        }
+      }
       if (this.stunVisible) {
-        this.stunIcon.setVisible(false);
         this.stunVisible = false;
+        this.stunOrbitImg?.setVisible(false);
+        if (this.stunStarImgs) {
+          for (let i = 0; i < this.stunStarImgs.length; i++) {
+            this.stunStarImgs[i].setVisible(false);
+          }
+        }
       }
       return;
     }
 
     this.particleTime += delta;
-
     const t = this.particleTime * 0.001;
     const pulse = 0.6 + Math.sin(this.particleTime * 0.008) * 0.4;
     const spriteBaseY = this.sprite.y;
@@ -197,172 +254,428 @@ if (!scene.textures.exists(sideKey)) {
     const feetY = spriteBaseY + spriteHalfH - 4;
     const bodyY = spriteBaseY;
 
-    // Аура: эллипс под мобом
-    const auraW = cellSize * 0.9;
-    const auraH = cellSize * 0.32;
+    // 2. Ауры под мобом (простые спрайты без перерисовки Graphics)
     if (status.slow) {
-      this.statusAura.fillStyle(0x66aaff, 0.25 + pulse * 0.2);
-      this.statusAura.fillEllipse(0, feetY, auraW, auraH);
-      // Бегущий морозный ободок вокруг ауры.
-      this.statusAura.lineStyle(1.5, 0xcdeaff, 0.55 + pulse * 0.25);
-      this.statusAura.strokeEllipse(0, feetY, auraW * (0.86 + pulse * 0.08), auraH * (0.86 + pulse * 0.08));
+      if (!this.slowAuraImg) {
+        this.slowAuraImg = this.addAuraSprite("aura_slow", feetY);
+      }
+      this.slowAuraImg
+        .setVisible(true)
+        .setAlpha(0.75 + pulse * 0.25)
+        .setScale(1.0 + pulse * 0.12);
+    } else if (this.slowAuraImg?.visible) {
+      this.slowAuraImg.setVisible(false);
     }
+
     if (status.poison) {
-      this.statusAura.fillStyle(0x44ff44, 0.25 + pulse * 0.2);
-      this.statusAura.fillEllipse(0, feetY, auraW * 0.85, auraH * 0.85);
-    }
-    if (status.burn) {
-      this.statusAura.fillStyle(0xff8822, 0.3 + pulse * 0.25);
-      this.statusAura.fillEllipse(0, feetY, auraW * 0.9, auraH * 0.9);
-    }
-    if (status.stun) {
-      // Золотое кольцо и кружащиеся искры у ног оглушённого моба.
-      this.statusAura.fillStyle(0xffd34d, 0.12 + pulse * 0.1);
-      this.statusAura.fillEllipse(0, feetY, auraW * 0.8, auraH * 0.7);
-      this.statusAura.lineStyle(2, 0xffd34d, 0.55 + pulse * 0.25);
-      const DASHES = 8;
-      for (let i = 0; i < DASHES; i++) {
-        const a0 = t * 1.8 + (i / DASHES) * Math.PI * 2;
-        const a1 = a0 + 0.24;
-        this.statusAura.beginPath();
-        for (let k = 0; k <= 4; k++) {
-          const a = a0 + ((a1 - a0) * k) / 4;
-          const px = Math.cos(a) * auraW * 0.48;
-          const py = feetY + Math.sin(a) * auraH * 0.48;
-          if (k === 0) this.statusAura.moveTo(px, py);
-          else this.statusAura.lineTo(px, py);
-        }
-        this.statusAura.strokePath();
+      if (!this.poisonAuraImg) {
+        this.poisonAuraImg = this.addAuraSprite("aura_poison", feetY);
       }
+      this.poisonAuraImg
+        .setVisible(true)
+        .setAlpha(0.72 + pulse * 0.26)
+        .setScale(0.98 + pulse * 0.1);
+    } else if (this.poisonAuraImg?.visible) {
+      this.poisonAuraImg.setVisible(false);
     }
 
-    // Частицы
-    const PARTICLE_COUNT = 3;
-    if (status.slow || status.poison || status.burn) this.auraDrawn = true;
+    if (status.burn) {
+      if (!this.burnAuraImg) {
+        this.burnAuraImg = this.addAuraSprite("aura_burn", feetY);
+      }
+      this.burnAuraImg
+        .setVisible(true)
+        .setAlpha(0.78 + pulse * 0.22)
+        .setScale(1.0 + pulse * 0.12);
+    } else if (this.burnAuraImg?.visible) {
+      this.burnAuraImg.setVisible(false);
+    }
+
     if (status.stun) {
-      this.auraDrawn = true;
-      this.stunDrawn = true;
+      if (!this.stunAuraImg) {
+        this.stunAuraImg = this.addAuraSprite("aura_stun", feetY);
+      }
+      this.stunAuraImg
+        .setVisible(true)
+        .setAlpha(0.8 + pulse * 0.2)
+        .setScale(1.02 + pulse * 0.1);
+    } else if (this.stunAuraImg?.visible) {
+      this.stunAuraImg.setVisible(false);
     }
 
-    // Яд — зелёные пузырьки, поднимаются
+    // 3. Частицы статусов (4 крупных выраженных спрайта на активный статус)
+    const PARTICLE_COUNT = 4;
+
     if (status.poison) {
+      if (!this.poisonImgs) {
+        this.poisonImgs = this.addOverlaySprites("fx_bubble", PARTICLE_COUNT);
+      }
       for (let i = 0; i < PARTICLE_COUNT; i++) {
-        const phase = (t * 0.8 + i / PARTICLE_COUNT) % 1;
-        const px = (i - 1) * 10 + Math.sin(t * 4 + i * 1.7) * 3;
-        const py = bodyY - phase * 30;
-        const alpha = 1 - phase;
-        this.statusParticles.fillStyle(0x66ff66, alpha * 0.9);
-        this.statusParticles.fillCircle(px, py, 2 + (1 - phase) * 1.5);
-        // Блик и контур пузырька.
-        this.statusParticles.lineStyle(1, 0x1f7a1f, alpha * 0.7);
-        this.statusParticles.strokeCircle(px, py, 2.4 + (1 - phase) * 1.5);
-        this.statusParticles.fillStyle(0xd8ffd8, alpha * 0.85);
-        this.statusParticles.fillCircle(px - 1, py - 1, 0.9);
+        const phase = (t * 0.85 + i / PARTICLE_COUNT) % 1;
+        const px = (i - 1.5) * 9 + Math.sin(t * 4.5 + i * 1.7) * 4;
+        const py = bodyY + 4 - phase * 36;
+        const sc = 0.85 + (1 - phase) * 0.45;
+        this.poisonImgs[i]
+          .setVisible(true)
+          .setPosition(px, py)
+          .setAlpha(1 - phase * 0.85)
+          .setScale(sc);
+      }
+    } else if (this.poisonImgs) {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        if (this.poisonImgs[i].visible) this.poisonImgs[i].setVisible(false);
       }
     }
 
-    // Горение — язычки пламени, поднимаются и колеблются
     if (status.burn) {
+      if (!this.burnImgs) {
+        this.burnImgs = this.addOverlaySprites("fx_flame", PARTICLE_COUNT);
+      }
       for (let i = 0; i < PARTICLE_COUNT; i++) {
-        const phase = (t * 1.3 + i / PARTICLE_COUNT) % 1;
-        const wobble = Math.sin(t * 9 + i * 2.3) * 3;
-        const px = (i - 1) * 10 + wobble;
-        const py = bodyY - 4 - phase * 35;
-        const alpha = 1 - phase;
-        const h = 7 + Math.sin(t * 12 + i) * 1.5;
-        // Внешний ореол пламени (остроконечный).
-        this.statusParticles.fillStyle(0xff5500, alpha * 0.75);
-        this.statusParticles.fillTriangle(px, py - h, px - 4, py + 2, px + 4, py + 2);
-        this.statusParticles.fillCircle(px, py + 1.5, 3.2);
-        // Ядро пламени.
-        this.statusParticles.fillStyle(0xffdd44, alpha);
-        this.statusParticles.fillTriangle(px, py - h * 0.55, px - 2, py + 1.5, px + 2, py + 1.5);
-        this.statusParticles.fillCircle(px, py + 1.5, 1.6);
+        const phase = (t * 1.4 + i / PARTICLE_COUNT) % 1;
+        const wobble = Math.sin(t * 10 + i * 2.3) * 4;
+        const px = (i - 1.5) * 9 + wobble;
+        const py = bodyY + 2 - phase * 40;
+        const sc = 0.95 + Math.sin(t * 12 + i) * 0.2;
+        this.burnImgs[i]
+          .setVisible(true)
+          .setPosition(px, py)
+          .setAlpha(1 - phase * 0.85)
+          .setScale(sc);
+      }
+    } else if (this.burnImgs) {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        if (this.burnImgs[i].visible) this.burnImgs[i].setVisible(false);
       }
     }
 
-    // Замедление — вращающиеся снежинки и морозные искры
     if (status.slow) {
+      if (!this.slowImgs) {
+        this.slowImgs = this.addOverlaySprites("fx_snowflake", PARTICLE_COUNT);
+      }
       for (let i = 0; i < PARTICLE_COUNT; i++) {
-        const phase = (t * 0.9 + i / PARTICLE_COUNT) % 1;
-        const angle = t * 3 + i * 2.1;
-        const radius = 15 + Math.sin(phase * Math.PI) * 5;
+        const phase = (t * 0.95 + i / PARTICLE_COUNT) % 1;
+        const angle = t * 3.2 + (i / PARTICLE_COUNT) * Math.PI * 2;
+        const radius = 17 + Math.sin(phase * Math.PI) * 6;
         const px = Math.cos(angle) * radius;
-        const py = bodyY + Math.sin(phase * Math.PI * 2) * 8 - 5;
-        const alpha = 0.45 + Math.sin(phase * Math.PI) * 0.55;
-        const spin = t * 2.2 + i;
-        const flakeR = 3.2 + (1 - Math.abs(phase - 0.5) * 2) * 1.2;
-        // Лучи снежинки.
-        this.statusParticles.lineStyle(1.3, 0xdff4ff, alpha);
-        for (let k = 0; k < 3; k++) {
-          const a = spin + (k * Math.PI) / 3;
-          this.statusParticles.lineBetween(
-            px - Math.cos(a) * flakeR,
-            py - Math.sin(a) * flakeR,
-            px + Math.cos(a) * flakeR,
-            py + Math.sin(a) * flakeR,
-          );
-        }
-        this.statusParticles.fillStyle(0xffffff, alpha);
-        this.statusParticles.fillCircle(px, py, 1.1);
+        const py = bodyY + Math.sin(phase * Math.PI * 2) * 9 - 5;
+        const alpha = 0.65 + Math.sin(phase * Math.PI) * 0.35;
+        const sc = 0.85 + (1 - Math.abs(phase - 0.5) * 2) * 0.28;
+        this.slowImgs[i]
+          .setVisible(true)
+          .setPosition(px, py)
+          .setAlpha(alpha)
+          .setRotation(t * 2.4 + i)
+          .setScale(sc);
+      }
+    } else if (this.slowImgs) {
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        if (this.slowImgs[i].visible) this.slowImgs[i].setVisible(false);
       }
     }
 
-    if (status.poison || status.burn || status.slow) this.particlesDrawn = true;
-
-    // ---------- 3. Оглушение: кружащиеся золотые звёзды над головой ----------
+    // 4. Оглушение: орбита и 3 звёздочки
+    const stunY = this.topY - 34;
     if (status.stun) {
-      if (!this.stunVisible) {
-        this.stunIcon.setVisible(true);
-        this.stunVisible = true;
-      }
-      const glow = 0.55 + Math.sin(t * 6) * 0.25;
-      // Орбита и дуги.
-      this.stunIcon.lineStyle(1.4, 0xffd34d, 0.45 + glow * 0.25);
-      this.stunIcon.strokeEllipse(0, 0, 30, 10);
-      this.stunIcon.lineStyle(1, 0xfff3b0, 0.45);
-      const DASHES = 6;
-      for (let i = 0; i < DASHES; i++) {
-        const a = t * 3 + (i / DASHES) * Math.PI * 2;
-        const x1 = Math.cos(a) * 15;
-        const y1 = Math.sin(a) * 5;
-        this.stunIcon.fillStyle(0xfff3b0, 0.75);
-        this.stunIcon.fillCircle(x1, y1, 1.1);
-      }
-      // Три звезды на орбите (за звёздами лёгкая тень).
-      for (let i = 0; i < 3; i++) {
-        const a = t * 4.2 + (i / 3) * Math.PI * 2;
-        const sx = Math.cos(a) * 13;
-        const sy = Math.sin(a) * 4.2;
-        const depth = 0.7 + 0.3 * Math.sin(a);
-        const outer = 5 * depth;
-        const inner = 2.2 * depth;
-        const rot = t * 4 + i * 1.4;
-        const pts = this.starPts;
-        const shadowPts = this.starShadowPts;
-        for (let k = 0; k < 10; k++) {
-          const rr = k % 2 === 0 ? outer : inner;
-          const ang = rot + (k * Math.PI) / 5 - Math.PI / 2;
-          const px = sx + Math.cos(ang) * rr;
-          const py = sy + Math.sin(ang) * rr;
-          pts[k].x = px;
-          pts[k].y = py;
-          shadowPts[k].x = px + 0.8;
-          shadowPts[k].y = py + 1;
+      if (!this.stunOrbitImg) {
+        this.stunOrbitImg = this.scene.add
+          .image(0, stunY, FX_ATLAS_KEY, "fx_stun_orbit")
+          .setVisible(false);
+        this.stunStarImgs = [0, 1, 2].map(() =>
+          this.scene.add
+            .image(0, stunY, FX_ATLAS_KEY, "fx_star")
+            .setVisible(false),
+        );
+        if (this.container) {
+          this.container.add([this.stunOrbitImg, ...this.stunStarImgs]);
         }
-        this.stunIcon.fillStyle(0x4a2c00, 0.55);
-        this.stunIcon.fillPoints(shadowPts, true);
-        this.stunIcon.fillStyle(0xfff29a, 0.95);
-        this.stunIcon.fillPoints(pts, true);
-        this.stunIcon.lineStyle(1, 0xffffff, 0.75);
-        this.stunIcon.strokePoints(pts, true);
       }
-      // Центральная вспышка, пульсирующая при оглушении.
-      this.stunIcon.fillStyle(0xffe27a, 0.85);
-      this.stunIcon.fillCircle(0, 0, 2 + Math.sin(t * 10) * 0.6);
+      if (!this.stunVisible) {
+        this.stunVisible = true;
+        this.stunOrbitImg.setVisible(true);
+        for (const s of this.stunStarImgs!) s.setVisible(true);
+      }
+      const glow = 0.7 + Math.sin(t * 6) * 0.3;
+      this.stunOrbitImg.setAlpha(0.7 + glow * 0.3).setScale(1.08);
+
+      for (let i = 0; i < 3; i++) {
+        const a = t * 4.5 + (i / 3) * Math.PI * 2;
+        const sx = Math.cos(a) * 16;
+        const sy = stunY + Math.sin(a) * 5;
+        const depthScale = 0.85 + 0.32 * Math.sin(a);
+        this.stunStarImgs![i]
+          .setPosition(sx, sy)
+          .setScale(depthScale)
+          .setRotation(t * 4.5 + i * 1.4);
+      }
     } else if (this.stunVisible) {
-      this.stunIcon.setVisible(false);
       this.stunVisible = false;
+      this.stunOrbitImg?.setVisible(false);
+      if (this.stunStarImgs) {
+        for (const s of this.stunStarImgs) s.setVisible(false);
+      }
+    }
+  }
+
+  /** Запускает или продлевает процедурные 3D-путы вокруг тела моба. */
+  public startRootEntangle(durationMs: number) {
+    if (!this.container) return;
+
+    if (!this.rootGroundImg) {
+      let backIdx = this.container.getIndex(this.sprite);
+      if (backIdx < 0) backIdx = 0;
+
+      this.rootGroundImg = this.scene.add
+        .image(0, 0, FX_ATLAS_KEY, "root_ground")
+        .setVisible(false);
+      this.container.addAt(this.rootGroundImg, backIdx++);
+
+      for (let i = 0; i < 3; i++) {
+        const back = this.scene.add
+          .image(0, 0, FX_ATLAS_KEY, `root_arc_back_${i % 2}`)
+          .setVisible(false);
+        this.container.addAt(back, backIdx++);
+        this.rootBackImgs.push(back);
+      }
+
+      let frontIdx = this.container.getIndex(this.sprite) + 1;
+      for (let i = 0; i < 3; i++) {
+        const front = this.scene.add
+          .image(0, 0, FX_ATLAS_KEY, `root_arc_front_${i % 2}`)
+          .setVisible(false);
+        this.container.addAt(front, frontIdx++);
+        this.rootFrontImgs.push(front);
+      }
+
+      this.rootTipImg = this.scene.add
+        .image(0, 0, FX_ATLAS_KEY, "root_tip")
+        .setVisible(false);
+      this.container.addAt(this.rootTipImg, frontIdx++);
+
+      for (let i = 0; i < 3; i++) {
+        const leaf = this.scene.add
+          .image(0, 0, FX_ATLAS_KEY, `root_leaf_${i % 2}`)
+          .setVisible(false);
+        this.container.addAt(leaf, frontIdx++);
+        this.rootLeafImgs.push(leaf);
+      }
+    }
+
+    const dur = Math.max(550, durationMs);
+    if (this.rootActive) {
+      this.rootTotalMs = Math.max(this.rootTotalMs, this.rootElapsed + dur);
+      if (this.rootElapsed > this.ROOT_GROW_MS + this.ROOT_CINCH_MS) {
+        this.rootElapsed = this.ROOT_GROW_MS;
+      }
+      return;
+    }
+
+    this.rootActive = true;
+    this.rootElapsed = 0;
+    this.rootTotalMs = dur;
+    this.rootFlipX = Math.random() < 0.5;
+    this.rootTilt = (Math.random() - 0.5) * 0.14;
+    this.rootCoilCount = this.scale >= 1.25 ? 3 : 2;
+    this.rootBaseScaleX = Math.max(0.56, this.scale * 0.54);
+    this.rootBaseScaleY = Math.max(0.58, this.scale * 0.58);
+    this.rootArcStepDy = 14 * this.rootBaseScaleY;
+    this.rootBaseY = this.yShift + this.baseSpriteSize * 0.24;
+
+    const tints = [0xffffff, 0xf2dfc8, 0xe4f0d8];
+    const tint = tints[(Math.random() * tints.length) | 0];
+    this.rootGroundImg.setTint(tint).setFlipX(this.rootFlipX);
+    for (let i = 0; i < 3; i++) {
+      this.rootBackImgs[i].setTint(tint).setFlipX(this.rootFlipX).setVisible(false);
+      this.rootFrontImgs[i].setTint(tint).setFlipX(this.rootFlipX).setVisible(false);
+      this.rootLeafImgs[i].setVisible(false);
+    }
+    this.rootTipImg?.setVisible(false);
+  }
+
+  public updateRootEntangle(
+    delta: number,
+    stunRemaining: number,
+    isStunned: boolean,
+  ) {
+    if (!this.rootActive) return;
+
+    this.rootElapsed += delta;
+    if (!isStunned || stunRemaining <= 0) {
+      this.rootActive = false;
+      this.rootGroundImg?.setVisible(false);
+      this.rootTipImg?.setVisible(false);
+      for (let i = 0; i < 3; i++) {
+        this.rootBackImgs[i]?.setCrop().setVisible(false);
+        this.rootFrontImgs[i]?.setCrop().setVisible(false);
+        this.rootLeafImgs[i]?.setVisible(false);
+      }
+      this.sprite.setDisplaySize(this.baseSpriteSize, this.baseSpriteSize);
+      return;
+    }
+
+    const e = this.rootElapsed;
+    const growEnd = this.ROOT_GROW_MS;
+    const cinchEnd = growEnd + this.ROOT_CINCH_MS;
+
+    // Фаза исчезновения жёстко привязана к фактическому остатку оглушения (scaledDelta)
+    let fadeAlpha = 1;
+    let fadeDrop = 0;
+    const isFading = stunRemaining < this.ROOT_FADE_MS;
+    if (isFading) {
+      const fp = Math.min(1, 1 - stunRemaining / this.ROOT_FADE_MS);
+      fadeAlpha = 1 - fp;
+      fadeDrop = fp * 8;
+    }
+
+    // 1. Земляные корни у ног моба
+    const gProg = Math.min(1, e / 85);
+    const gEase = 1 + 2.2 * Math.pow(gProg - 1, 3) + 1.2 * Math.pow(gProg - 1, 2);
+    const feetY = this.yShift + this.baseSpriteSize * 0.42;
+    this.rootGroundImg
+      ?.setVisible(true)
+      .setPosition(0, feetY + fadeDrop * 0.5)
+      .setScale(
+        this.rootBaseScaleX * (0.35 + 0.65 * gEase),
+        this.rootBaseScaleY * (0.3 + 0.65 * gEase),
+      )
+      .setAlpha(fadeAlpha * 0.95);
+
+    // 2. Ширина обхвата (свободнее при оплетении, затем упругий зажим) + микро-сквош моба
+    let coilWidthMult = 1.16;
+    let squeezeX = 1;
+    let squeezeY = 1;
+    if (e >= growEnd && e < cinchEnd) {
+      const cp = (e - growEnd) / this.ROOT_CINCH_MS;
+      const cinchEase = 1 - Math.pow(1 - cp, 2);
+      coilWidthMult = 1.16 - 0.24 * cinchEase;
+      const impulse = Math.sin(cp * Math.PI);
+      squeezeX = 0.95 - 0.06 * impulse;
+      squeezeY = 1.02 + 0.04 * impulse;
+    } else if (e >= cinchEnd) {
+      const breath = Math.sin((e - cinchEnd) * 0.004) * 0.015;
+      coilWidthMult = 0.94 + breath;
+      if (isFading) {
+        const restore = 1 - fadeAlpha;
+        squeezeX = 0.95 + 0.05 * restore;
+        squeezeY = 1.02 - 0.02 * restore;
+      } else {
+        squeezeX = 0.95;
+        squeezeY = 1.02;
+      }
+    }
+    this.sprite.setDisplaySize(
+      this.baseSpriteSize * squeezeX,
+      this.baseSpriteSize * squeezeY,
+    );
+
+    const sx = this.rootBaseScaleX * coilWidthMult;
+    const sy = this.rootBaseScaleY * (isFading ? 1 - (1 - fadeAlpha) * 0.45 : 1);
+    const totalSegs = this.rootCoilCount * 2;
+    const flipSign = this.rootFlipX ? -1 : 1;
+
+    let activeTipSeg = -1;
+    let activeTipU = 0;
+
+    // 3. Чередующиеся передние и задние полудуги, раскрываемые по UV-кропу
+    for (let c = 0; c < this.rootCoilCount; c++) {
+      const frontY = this.rootBaseY - c * 2 * this.rootArcStepDy + fadeDrop * 0.35;
+      const backY = frontY - this.rootArcStepDy;
+
+      // Передний виток
+      const fSeg = c * 2;
+      const fu = Math.max(0, Math.min(1, (e / growEnd) * totalSegs - fSeg));
+      const fImg = this.rootFrontImgs[c];
+      if (fu > 0) {
+        fImg.setVisible(true).setPosition(0, frontY).setScale(sx, sy).setRotation(this.rootTilt).setAlpha(fadeAlpha);
+        if (fu < 1) {
+          const revealW = Math.max(2, Math.round(16 + 96 * ((1 - Math.cos(Math.PI * fu)) * 0.5) + 16 * fu));
+          fImg.setCrop(0, 0, Math.min(128, revealW), 64);
+          activeTipSeg = fSeg;
+          activeTipU = fu;
+        } else {
+          fImg.setCrop();
+        }
+      } else {
+        fImg.setVisible(false);
+      }
+
+      // Задний виток (за спиной моба)
+      const bSeg = c * 2 + 1;
+      const bu = Math.max(0, Math.min(1, (e / growEnd) * totalSegs - bSeg));
+      const bImg = this.rootBackImgs[c];
+      if (bu > 0) {
+        bImg.setVisible(true).setPosition(0, backY).setScale(sx, sy).setRotation(this.rootTilt).setAlpha(fadeAlpha);
+        if (bu < 1) {
+          const revealW = Math.max(2, Math.round(16 + 96 * ((1 - Math.cos(Math.PI * bu)) * 0.5) + 16 * bu));
+          const w = Math.min(128, revealW);
+          bImg.setCrop(128 - w, 0, w, 64);
+          activeTipSeg = bSeg;
+          activeTipU = bu;
+        } else {
+          bImg.setCrop();
+        }
+      } else {
+        bImg.setVisible(false);
+      }
+    }
+
+    // 4. Живой бегущий кончик лозы на активном витке
+    if (this.rootTipImg) {
+      if (activeTipSeg >= 0 && e < growEnd) {
+        const isFront = activeTipSeg % 2 === 0;
+        const coilIdx = Math.floor(activeTipSeg / 2);
+        const arcCenterY =
+          this.rootBaseY - coilIdx * 2 * this.rootArcStepDy - (isFront ? 0 : this.rootArcStepDy);
+        const a = 48 * sx;
+        const b = (isFront ? 13 : 11) * sy;
+        const dy = 14 * sy;
+        const t = activeTipU;
+        const lx = (isFront ? -a * Math.cos(Math.PI * t) : a * Math.cos(Math.PI * t)) * flipSign;
+        const ly = (isFront ? b * Math.sin(Math.PI * t) : -b * Math.sin(Math.PI * t)) + dy * (0.5 - t);
+        const cosT = Math.cos(this.rootTilt);
+        const sinT = Math.sin(this.rootTilt);
+        const rx = lx * cosT - ly * sinT;
+        const ry = arcCenterY + lx * sinT + ly * cosT;
+
+        const dxdt = (isFront ? a * Math.PI * Math.sin(Math.PI * t) : -a * Math.PI * Math.sin(Math.PI * t)) * flipSign;
+        const dydt = (isFront ? b * Math.PI * Math.cos(Math.PI * t) : -b * Math.PI * Math.cos(Math.PI * t)) - dy;
+        this.rootTipImg
+          .setVisible(true)
+          .setPosition(rx, ry)
+          .setRotation(Math.atan2(dydt, dxdt) + this.rootTilt)
+          .setScale(Math.max(0.75, sx * 1.05))
+          .setAlpha(fadeAlpha);
+      } else {
+        this.rootTipImg.setVisible(false);
+      }
+    }
+
+    // 5. Светящиеся листья на передних дугах после замыкания
+    const leafTriggerMs = growEnd * 0.6;
+    if (e >= leafTriggerMs) {
+      const lp = Math.min(1, (e - leafTriggerMs) / 140);
+      const lEase = 1 + 2.4 * Math.pow(lp - 1, 3) + 1.4 * Math.pow(lp - 1, 2);
+      const leafSpecs = [
+        { coil: 0, u: 0.3, rot: -0.35 },
+        { coil: 0, u: 0.72, rot: 0.4 },
+        { coil: Math.min(1, this.rootCoilCount - 1), u: 0.5, rot: -0.15 },
+      ];
+      for (let i = 0; i < this.rootLeafImgs.length; i++) {
+        const sp = leafSpecs[i];
+        const a = 48 * sx;
+        const b = 13 * sy;
+        const dy = 14 * sy;
+        const arcCenterY = this.rootBaseY - sp.coil * 2 * this.rootArcStepDy;
+        const lx = -a * Math.cos(Math.PI * sp.u) * flipSign;
+        const ly = b * Math.sin(Math.PI * sp.u) + dy * (0.5 - sp.u) + fadeDrop * 1.25;
+        const sway = Math.sin(e * 0.005 + i * 2.1) * 0.09;
+        this.rootLeafImgs[i]
+          .setVisible(true)
+          .setPosition(lx, arcCenterY + ly)
+          .setRotation(sp.rot * flipSign + sway)
+          .setScale(Math.max(0.75, sx * 1.15) * lEase)
+          .setAlpha(fadeAlpha);
+      }
     }
   }
 }

@@ -1,14 +1,16 @@
 import * as Phaser from "phaser";
 import { POND_RECT } from "./mapTerrain";
+import { FX_ATLAS_KEY } from "./fxAtlas";
 
 const TEX_SCALE = 2;
-// Слои пруда: дно/берег -> тени рыбок -> рыбки -> полупрозрачная вода -> рябь -> искры.
-const BED_DEPTH = 1.2;
-const SHADOW_DEPTH = 1.24;
-const FISH_DEPTH = 1.26;
-const SURFACE_DEPTH = 1.34;
-const RIPPLE_DEPTH = 1.36;
-const SPARKLE_DEPTH = 1.4;
+// Слои пруда выше terrain_grass_overlay (3.65) и ниже грядок/башен (4+ / 5+):
+// дно/берег -> тени рыбок -> рыбки -> полупрозрачная вода -> рябь -> искры.
+const BED_DEPTH = 3.7;
+const SHADOW_DEPTH = 3.71;
+const FISH_DEPTH = 3.72;
+const SURFACE_DEPTH = 3.74;
+const RIPPLE_DEPTH = 3.75;
+const SPARKLE_DEPTH = 3.78;
 
 const WATER_INSET = 10;
 const WATER_RADIUS = 26;
@@ -160,21 +162,13 @@ function buildPondTexture(
   const waterInset = WATER_INSET;
 
   if (layer === "bed") {
-    // Берег: тёплая песчаная кайма вплотную к траве, без «утопления» и боковой тени.
-    tracePondPath(ctx, width, height, 0, WATER_RADIUS + 8);
-    ctx.fillStyle = "#6b3b24";
+    // Узкий мягкий береговой кант (мох/влажная земля) поверх сплошного зелёного луга
+    tracePondPath(ctx, width, height, 4, WATER_RADIUS + 4);
+    ctx.fillStyle = "rgba(42, 110, 68, 0.55)";
     ctx.fill();
 
-    tracePondPath(ctx, width, height, 2, WATER_RADIUS + 7);
-    ctx.fillStyle = "#e39a56";
-    ctx.fill();
-
-    tracePondPath(ctx, width, height, 5, WATER_RADIUS + 5);
-    ctx.fillStyle = "#ffd58f";
-    ctx.fill();
-
-    tracePondPath(ctx, width, height, 8, WATER_RADIUS + 2);
-    ctx.fillStyle = "#ffe7b4";
+    tracePondPath(ctx, width, height, 7, WATER_RADIUS + 2);
+    ctx.fillStyle = "#5c8c4a";
     ctx.fill();
 
     // Вода (вид строго сверху): светлая середина, более насыщенные края.
@@ -208,22 +202,22 @@ function buildPondTexture(
     drawTopDownStoneRow(ctx, cx + 8, 292, [[-4, 0, 6], [9, -3, 4.5]], true);
     ctx.restore();
 
-    // Камни и травяные розетки на берегу (только сверху).
+    // Камни и травяные розетки на кромке берега.
     drawTopDownStoneRow(ctx, 10, 34, [[0, 0, 3.6]], false);
     drawTopDownStoneRow(ctx, width - 9, 76, [[0, 0, 3.2]], false);
     drawTopDownStoneRow(ctx, 8, 150, [[0, 0, 3.4]], false);
     drawTopDownStoneRow(ctx, width - 8, 246, [[0, 0, 3.1]], false);
     drawTopDownStoneRow(ctx, 9, 306, [[0, 0, 3.3]], false);
 
-    // Чёткий контур воды и берега.
+    // Чёткий контур воды.
     tracePondPath(ctx, width, height, waterInset, WATER_RADIUS);
-    ctx.lineWidth = 2.6;
-    ctx.strokeStyle = "#12536b";
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = "#175e75";
     ctx.stroke();
 
-    tracePondPath(ctx, width, height, 1, WATER_RADIUS + 8);
-    ctx.lineWidth = 2.2;
-    ctx.strokeStyle = "#4a281a";
+    tracePondPath(ctx, width, height, 6.5, WATER_RADIUS + 2);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "#245c3c";
     ctx.stroke();
   } else {
     // Поверхность воды: полупрозрачная плёнка поверх рыбок + блики, пена, кувшинки.
@@ -461,11 +455,10 @@ export function createPond(scene: Phaser.Scene, _cellSize: number): PondControll
   // Дно и берег.
   buildPondTexture(scene, "pond_bed", "bed", width, height);
 
-  // Тени рыбок на дне (под рыбками).
-  const shadowG = scene.add.graphics().setDepth(SHADOW_DEPTH);
-
   // Рыбки — ниже слоя поверхности.
   const fish: FishSpec[] = [];
+  const fishShadows: Phaser.GameObjects.Image[] = [];
+  const fishRipples: Phaser.GameObjects.Image[] = [];
   const fishCount = 7;
   const innerRx = width / 2 - 24;
   const innerRy = height / 2 - 34;
@@ -475,9 +468,20 @@ export function createPond(scene: Phaser.Scene, _cellSize: number): PondControll
     const sprite = scene.add.image(worldCx, worldCy, key).setDepth(FISH_DEPTH);
     const baseScale = 0.68 + (i % 3) * 0.12;
     sprite.setScale(baseScale);
-    // Лёгкий голубой оттенок + полупрозрачность: рыбка читается сквозь толщу воды.
     sprite.setTint(0xb4ecff);
     sprite.setAlpha(0.82);
+
+    const sh = scene.add
+      .image(worldCx, worldCy, FX_ATLAS_KEY, "pond_shadow")
+      .setDepth(SHADOW_DEPTH)
+      .setScale(baseScale);
+    fishShadows.push(sh);
+
+    const rp = scene.add
+      .image(worldCx, worldCy, FX_ATLAS_KEY, "pond_ripple")
+      .setDepth(RIPPLE_DEPTH);
+    fishRipples.push(rp);
+
     const factor = 0.42 + ((i * 37) % 45) / 100;
     fish.push({
       sprite,
@@ -493,28 +497,42 @@ export function createPond(scene: Phaser.Scene, _cellSize: number): PondControll
   // Полупрозрачная вода, блики, пена и кувшинки — поверх рыбок.
   buildPondTexture(scene, "pond_surface", "surface", width, height);
 
-  // Рябь на поверхности (генерируется каждый кадр).
-  const rippleG = scene.add.graphics().setDepth(RIPPLE_DEPTH);
+  const glares: Phaser.GameObjects.Image[] = [];
+  for (let k = 0; k < 4; k++) {
+    glares.push(
+      scene.add
+        .image(worldCx, worldCy, FX_ATLAS_KEY, "pond_glare")
+        .setDepth(RIPPLE_DEPTH),
+    );
+  }
+  const bubbles: Phaser.GameObjects.Image[] = [];
+  for (let b = 0; b < 3; b++) {
+    bubbles.push(
+      scene.add
+        .image(worldCx, worldCy, FX_ATLAS_KEY, "pond_bubble")
+        .setDepth(RIPPLE_DEPTH),
+    );
+  }
 
-  // GPU-частицы: пыльца/светлячки над всей картой.
+  // GPU-частицы: пыльца/светлячки над всей картой (облегчённый лимит для мобильных).
   buildParticleTexture(scene);
   const mapW = scene.scale.width;
   const mapH = scene.scale.height;
   const motes = scene.add.particles(0, 0, "p_mote", {
     x: { min: 0, max: mapW },
     y: { min: 0, max: mapH },
-    lifespan: { min: 5500, max: 10500 },
+    lifespan: { min: 5500, max: 9500 },
     speedX: { min: -14, max: 22 },
     speedY: { min: -22, max: -4 },
     scale: { start: 0.42, end: 0.08 },
-    alpha: { start: 0.6, end: 0 },
+    alpha: { start: 0.55, end: 0 },
     quantity: 1,
-    frequency: 170,
+    frequency: 420,
     blendMode: "ADD",
     tint: [0xfff4c2, 0xd6ecac, 0xb2e8ff],
-    maxAliveParticles: 70,
+    maxAliveParticles: 24,
   });
-  motes.setDepth(3);
+  motes.setDepth(3.85);
 
   // GPU-частицы: искры и блики на поверхности пруда (над водной плёнкой).
   const sparkles = scene.add.particles(worldCx, worldCy, "p_mote", {
@@ -524,28 +542,27 @@ export function createPond(scene: Phaser.Scene, _cellSize: number): PondControll
     speedX: { min: -6, max: 6 },
     speedY: { min: -10, max: -2 },
     scale: { start: 0.12, end: 0.62 },
-    alpha: { start: 0.9, end: 0 },
+    alpha: { start: 0.85, end: 0 },
     quantity: 1,
-    frequency: 140,
+    frequency: 280,
     blendMode: "ADD",
     tint: [0xbfefff, 0xffffff, 0x7fd8ee],
-    maxAliveParticles: 26,
+    maxAliveParticles: 12,
   });
   sparkles.setDepth(SPARKLE_DEPTH);
 
   const update = (time: number) => {
     const t = time / 1000;
 
-    rippleG.clear();
-    shadowG.clear();
-
     // Медленные плоские блики на воде.
     for (let k = 0; k < 4; k++) {
       const px = worldCx + Math.sin(t * 0.35 + k * 1.7) * (width * 0.12);
       const py = worldCy + Math.sin(t * 0.28 + k * 2.1) * (height * 0.16) + (k - 1.5) * 34;
       const w = 22 + k * 5 + Math.sin(t * 1.1 + k) * 5;
-      rippleG.lineStyle(1.5, 0xd8f6ff, 0.18 + 0.08 * Math.sin(t * 0.9 + k));
-      rippleG.strokeEllipse(px, py, w, 5);
+      glares[k]
+        .setPosition(px, py)
+        .setScale(w / 34, 0.85)
+        .setAlpha(0.5 + 0.25 * Math.sin(t * 0.9 + k));
     }
 
     // Плоские пузырьки, поднимающиеся к поверхности.
@@ -554,12 +571,15 @@ export function createPond(scene: Phaser.Scene, _cellSize: number): PondControll
       const bx = worldCx + Math.sin(t * 0.6 + b * 2.2) * (width * 0.2) + (b - 1) * 18;
       const by = worldCy + (1 - prog * 2) * (height * 0.28);
       const r = 1.6 + prog * 2.4;
-      rippleG.lineStyle(1.1, 0xe8fbff, (1 - prog) * 0.5);
-      rippleG.strokeCircle(bx, by, r);
+      bubbles[b]
+        .setPosition(bx, by)
+        .setScale(r / 4)
+        .setAlpha((1 - prog) * 0.7);
     }
 
     // Рыбки плавают по эллиптическим траекториям под водой.
-    for (const f of fish) {
+    for (let i = 0; i < fish.length; i++) {
+      const f = fish[i];
       const theta = f.phase + t * f.speed * f.dir;
       const ax = f.radiusX * (1 + 0.07 * Math.sin(t * 0.43 + f.phase * 2));
       const px = worldCx + Math.cos(theta) * ax;
@@ -575,16 +595,9 @@ export function createPond(scene: Phaser.Scene, _cellSize: number): PondControll
         f.baseScale * (1 + 0.02 * Math.sin(t * 10 + f.phase * 3)),
       );
 
-      // Мягкая тень на дне, слегка смещённая вниз-вправо.
-      shadowG.fillStyle(0x0d3b52, 0.24);
-      shadowG.fillEllipse(px + 2.2, py + 2.8, 21 * f.baseScale, 11 * f.baseScale);
-
-      // Кружки ряби на поверхности над рыбкой.
-      const ripple = 20 + 4 * Math.sin(t * 2.2 + f.phase);
-      rippleG.lineStyle(1.3, 0xe0f8ff, 0.34);
-      rippleG.strokeEllipse(px, py, ripple, 8);
-      rippleG.lineStyle(1, 0xcff2ff, 0.2);
-      rippleG.strokeEllipse(px, py, ripple + 8, 11);
+      fishShadows[i].setPosition(px + 2.2, py + 2.8);
+      const rippleScale = (20 + 4 * Math.sin(t * 2.2 + f.phase)) / 24;
+      fishRipples[i].setPosition(px, py).setScale(rippleScale);
     }
   };
 

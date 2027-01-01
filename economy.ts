@@ -1,6 +1,19 @@
 import * as Phaser from "phaser";
+import type { Difficulty } from "./meta";
 
 export type CropType = "potato" | "onion" | "pineapple";
+
+const BASE_TIER_GOLD = [1, 2, 3, 4, 6, 9, 13, 18] as const;
+
+const DIFFICULTY_GOLD_MULT: Record<Difficulty, number> = {
+  easy: 0.75,
+  normal: 1.0,
+  hard: 1.25,
+  nightmare: 1.5,
+  hell: 2.0,
+  extreme: 2.5,
+  god: 3.0,
+};
 
 export class EconomyManager {
   public gold: number = 500;
@@ -151,5 +164,43 @@ export class EconomyManager {
 
   public addMedals(amount: number) {
     this.medals += amount;
+  }
+
+  public madnessGoldFrac: number = 0;
+
+  public resetMadnessGoldAccumulator() {
+    this.madnessGoldFrac = 0;
+  }
+
+  /**
+   * Награда золотом за убийство врага: растёт каждые 5 волн и зависит от сложности.
+   * Босс приносит в 20 раз больше обычного врага той же волны.
+   */
+  public getKillGold(
+    wave: number,
+    difficulty: Difficulty,
+    isBoss: boolean,
+  ): number {
+    const tier = Math.max(0, Math.min(7, Math.floor((wave - 1) / 5)));
+    const mult = DIFFICULTY_GOLD_MULT[difficulty] ?? 1.0;
+    const normalGold = Math.max(1, Math.round(BASE_TIER_GOLD[tier] * mult));
+    return isBoss ? normalGold * 20 : normalGold;
+  }
+
+  /**
+   * Вычисляет награду с учётом +25% компенсации в режиме Безумие через дробный накопитель.
+   */
+  public rollKillGold(
+    wave: number,
+    difficulty: Difficulty,
+    isBoss: boolean,
+    isMadness: boolean,
+  ): number {
+    const base = this.getKillGold(wave, difficulty, isBoss);
+    if (!isMadness) return base;
+    this.madnessGoldFrac += base * 1.25;
+    const granted = Math.floor(this.madnessGoldFrac);
+    this.madnessGoldFrac -= granted;
+    return granted;
   }
 }

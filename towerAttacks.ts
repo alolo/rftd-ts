@@ -1,9 +1,15 @@
 import * as Phaser from "phaser";
+import {
+  CtxGraphics,
+  type FxAtlasPacker,
+  acquireFxImage,
+  releaseFxImage,
+} from "./fxAtlas";
 
 /**
  * Визуальные стили основной (обычной) атаки башен.
- * У каждой башни свой снаряд, цвет, траектория и эффект попадания,
- * подобранные под её название и описание. Урон и логика стрельбы остаются в Tower.
+ * Снаряды и эффекты попадания запекаются однократно в общий атлас fx_atlas
+ * и рендерятся пулом Image-спрайтов вместо создания Graphics на каждый выстрел.
  */
 
 export interface BasicAttackParams {
@@ -144,7 +150,6 @@ const SPECS: Record<string, AttackSpec> = {
   "Статуя бога Яда": { kind: "orb", impact: "poison", color: 0x7be83a, accent: 0xd8ff6a, duration: 195, arc: 22, trail: 3, scale: 1.25 },
 };
 
-// Запасные палитры по типу урона: Обычный, Колющий, Осадный, Магический, Героический, Свет, Тьма.
 const DAMAGE_FALLBACK: Array<[number, number]> = [
   [0xffffff, 0xe0e0e0],
   [0xffd95a, 0xffffff],
@@ -167,8 +172,16 @@ function getSpec(name: string, damageType: number): AttackSpec {
   return { kind: "orb", impact: "spark", color, accent, duration: 160, trail: 1 };
 }
 
+function projKey(spec: AttackSpec): string {
+  return `proj_${spec.kind}_${spec.color.toString(16)}_${spec.accent.toString(16)}_${Math.round((spec.scale ?? 1) * 100)}`;
+}
+
+function impKey(spec: AttackSpec): string {
+  return `imp_${spec.impact}_${spec.color.toString(16)}_${spec.accent.toString(16)}`;
+}
+
 function fillPolygon(
-  g: Phaser.GameObjects.Graphics,
+  g: CtxGraphics,
   pts: Array<[number, number]>,
   color: number,
   alpha = 1,
@@ -182,7 +195,7 @@ function fillPolygon(
 }
 
 function strokePolygon(
-  g: Phaser.GameObjects.Graphics,
+  g: CtxGraphics,
   pts: Array<[number, number]>,
   color: number,
   width: number,
@@ -206,16 +219,10 @@ function starPoints(outer: number, inner: number, points = 5): Array<[number, nu
   return res;
 }
 
-/** Рисует снаряд в локальных координатах, «носом» вправо. */
-function drawProjectile(
-  g: Phaser.GameObjects.Graphics,
-  spec: AttackSpec,
-  phase = 0,
-): void {
+function drawProjectileShape(g: CtxGraphics, spec: AttackSpec): void {
   const s = spec.scale ?? 1;
   const c = spec.color;
   const a = spec.accent;
-  g.clear();
 
   switch (spec.kind) {
     case "arrow": {
@@ -276,15 +283,14 @@ function drawProjectile(
       break;
     }
     case "coin": {
-      const squash = 0.45 + 0.55 * Math.abs(Math.cos(phase * Math.PI * 2));
       g.fillStyle(c, 0.25);
-      g.fillEllipse(0, 0, 20 * s, 20 * s * squash);
+      g.fillEllipse(0, 0, 20 * s, 20 * s);
       g.fillStyle(c, 1);
-      g.fillEllipse(0, 0, 12 * s, 12 * s * squash);
+      g.fillEllipse(0, 0, 12 * s, 12 * s);
       g.lineStyle(1.6 * s, a, 0.95);
-      g.strokeEllipse(0, 0, 8 * s, 8 * s * squash);
+      g.strokeEllipse(0, 0, 8 * s, 8 * s);
       g.fillStyle(0xffffff, 0.85);
-      g.fillEllipse(-1.5 * s, -1.5 * s * squash, 3 * s, 2.4 * s * squash);
+      g.fillEllipse(-1.5 * s, -1.5 * s, 3 * s, 2.4 * s);
       break;
     }
     case "bomb": {
@@ -299,7 +305,7 @@ function drawProjectile(
       g.lineStyle(1.6 * s, 0x8a5a2a, 1);
       g.lineBetween(4 * s, -4 * s, 7 * s, -7 * s);
       g.fillStyle(a, 1);
-      g.fillCircle(7.5 * s, -7.5 * s, 2.2 * s + Math.sin(phase * 20) * 0.5);
+      g.fillCircle(7.5 * s, -7.5 * s, 2.2 * s);
       g.fillStyle(0xffffff, 0.9);
       g.fillCircle(7.5 * s, -7.5 * s, 1 * s);
       break;
@@ -370,17 +376,11 @@ function drawProjectile(
     }
     case "slash": {
       g.lineStyle(5 * s, c, 0.3);
-      g.beginPath();
-      g.arc(0, 0, 10 * s, -1.05, 1.05, false);
-      g.strokePath();
+      g.beginPath().arc(0, 0, 10 * s, -1.05, 1.05, false).strokePath();
       g.lineStyle(2.6 * s, c, 1);
-      g.beginPath();
-      g.arc(0, 0, 10 * s, -1.0, 1.0, false);
-      g.strokePath();
+      g.beginPath().arc(0, 0, 10 * s, -1.0, 1.0, false).strokePath();
       g.lineStyle(1.2 * s, a, 0.95);
-      g.beginPath();
-      g.arc(0, 0, 10 * s, -0.6, 0.6, false);
-      g.strokePath();
+      g.beginPath().arc(0, 0, 10 * s, -0.6, 0.6, false).strokePath();
       break;
     }
     case "claw": {
@@ -480,112 +480,33 @@ function drawProjectile(
   }
 }
 
-function addRing(
-  scene: Phaser.Scene,
-  x: number,
-  y: number,
-  color: number,
-  startRadius: number,
-  endRadius: number,
-  duration: number,
-  delay = 0,
-  width = 3,
-): void {
-  const g = scene.add.graphics({ x, y }).setDepth(IMPACT_DEPTH);
-  g.lineStyle(width, color, 0.95);
-  g.strokeCircle(0, 0, startRadius);
-  scene.tweens.add({
-    targets: g,
-    scale: endRadius / startRadius,
-    alpha: 0,
-    duration,
-    delay,
-    ease: "Cubic.easeOut",
-    onComplete: () => g.destroy(),
-  });
-}
-
-/** Эффект попадания, свой для каждого типа атаки. */
-function spawnImpact(scene: Phaser.Scene, x: number, y: number, spec: AttackSpec): void {
+function drawImpactShape(g: CtxGraphics, spec: AttackSpec): void {
   const c = spec.color;
   const a = spec.accent;
-  const g = scene.add.graphics({ x, y }).setDepth(IMPACT_DEPTH);
 
   switch (spec.impact) {
     case "spark": {
       g.lineStyle(2, a, 0.95);
       for (let i = 0; i < 5; i++) {
-        const ang = (i / 5) * Math.PI * 2 + x * 0.01;
+        const ang = (i / 5) * Math.PI * 2;
         g.lineBetween(Math.cos(ang) * 3, Math.sin(ang) * 3, Math.cos(ang) * 11, Math.sin(ang) * 11);
       }
-      g.fillStyle(c, 0.9);
-      g.fillCircle(0, 0, 3);
-      scene.tweens.add({
-        targets: g,
-        scale: 1.7,
-        alpha: 0,
-        duration: 160,
-        ease: "Quad.easeOut",
-        onComplete: () => g.destroy(),
-      });
-      break;
-    }
-    case "splash": {
-      g.destroy();
-      addRing(scene, x, y, c, 4, 18, 280);
-      addRing(scene, x, y, a, 2, 10, 220, 30, 2);
-      for (let i = 0; i < 4; i++) {
-        const ang = (i / 4) * Math.PI * 2 + 0.4;
-        const d = scene.add.graphics({ x, y }).setDepth(IMPACT_DEPTH);
-        d.fillStyle(c, 0.95);
-        d.fillCircle(Math.cos(ang) * 5, Math.sin(ang) * 5, 2.2);
-        scene.tweens.add({
-          targets: d,
-          x: x + Math.cos(ang) * 16,
-          y: y + Math.sin(ang) * 12,
-          alpha: 0,
-          duration: 280,
-          ease: "Quad.easeOut",
-          onComplete: () => d.destroy(),
-        });
-      }
+      g.fillStyle(c, 0.9).fillCircle(0, 0, 3);
       break;
     }
     case "burst": {
-      g.fillStyle(c, 0.55);
-      g.fillCircle(0, 0, 9);
-      g.lineStyle(2.4, a, 0.9);
-      g.strokeCircle(0, 0, 9);
+      g.fillStyle(c, 0.55).fillCircle(0, 0, 9);
+      g.lineStyle(2.4, a, 0.9).strokeCircle(0, 0, 9);
       g.lineStyle(1.8, c, 0.9);
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
         g.lineBetween(Math.cos(ang) * 9, Math.sin(ang) * 9, Math.cos(ang) * 16, Math.sin(ang) * 16);
       }
-      scene.tweens.add({
-        targets: g,
-        scale: 1.6,
-        alpha: 0,
-        duration: 240,
-        ease: "Cubic.easeOut",
-        onComplete: () => g.destroy(),
-      });
       break;
     }
     case "explosion": {
-      g.fillStyle(0xffd05a, 0.7);
-      g.fillCircle(0, 0, 11);
-      g.fillStyle(0xff7a1a, 0.65);
-      g.fillCircle(0, 0, 7);
-      scene.tweens.add({
-        targets: g,
-        scale: 2,
-        alpha: 0,
-        duration: 320,
-        ease: "Cubic.easeOut",
-        onComplete: () => g.destroy(),
-      });
-      addRing(scene, x, y, c, 6, 28, 340, 0, 3.5);
-      addRing(scene, x, y, a, 3, 18, 260, 50, 2);
+      g.fillStyle(0xffd05a, 0.7).fillCircle(0, 0, 11);
+      g.fillStyle(0xff7a1a, 0.65).fillCircle(0, 0, 7);
       break;
     }
     case "frost": {
@@ -596,124 +517,56 @@ function spawnImpact(scene: Phaser.Scene, x: number, y: number, spec: AttackSpec
         g.lineBetween(Math.cos(ang) * 8, Math.sin(ang) * 8, Math.cos(ang) * 8 + 4, Math.sin(ang) * 8 + 3);
         g.lineBetween(-Math.cos(ang) * 8, -Math.sin(ang) * 8, -Math.cos(ang) * 8 - 4, -Math.sin(ang) * 8 - 3);
       }
-      g.fillStyle(c, 0.8);
-      g.fillCircle(0, 0, 4);
-      scene.tweens.add({
-        targets: g,
-        scale: 1.5,
-        angle: 30,
-        alpha: 0,
-        duration: 300,
-        ease: "Quad.easeOut",
-        onComplete: () => g.destroy(),
-      });
-      addRing(scene, x, y, c, 3, 16, 280, 0, 2);
+      g.fillStyle(c, 0.8).fillCircle(0, 0, 4);
       break;
     }
     case "poison": {
-      g.fillStyle(c, 0.55);
-      g.fillCircle(0, 0, 6);
+      g.fillStyle(c, 0.55).fillCircle(0, 0, 6);
       for (let i = 0; i < 3; i++) {
         g.fillStyle(i % 2 === 0 ? c : a, 0.85);
         g.fillCircle(-5 + i * 5, 3 + (i % 2) * 2, 2.2 + i * 0.5);
       }
-      scene.tweens.add({
-        targets: g,
-        y: y - 8,
-        scale: 1.35,
-        alpha: 0,
-        duration: 340,
-        ease: "Quad.easeOut",
-        onComplete: () => g.destroy(),
-      });
-      addRing(scene, x, y, c, 4, 15, 300, 0, 2);
       break;
     }
     case "shadow": {
-      g.fillStyle(0x12001e, 0.45);
-      g.fillCircle(0, 0, 8);
-      g.lineStyle(2.4, c, 0.9);
-      g.strokeCircle(0, 0, 9);
+      g.fillStyle(0x12001e, 0.45).fillCircle(0, 0, 8);
+      g.lineStyle(2.4, c, 0.9).strokeCircle(0, 0, 9);
       for (let i = 0; i < 4; i++) {
         const ang = (i / 4) * Math.PI * 2 + 0.6;
-        g.fillStyle(a, 0.85);
-        g.fillCircle(Math.cos(ang) * 11, Math.sin(ang) * 11, 2.6);
+        g.fillStyle(a, 0.85).fillCircle(Math.cos(ang) * 11, Math.sin(ang) * 11, 2.6);
       }
-      scene.tweens.add({
-        targets: g,
-        scale: 1.75,
-        angle: 45,
-        alpha: 0,
-        duration: 300,
-        ease: "Cubic.easeOut",
-        onComplete: () => g.destroy(),
-      });
       break;
     }
     case "lightning": {
       for (let b = 0; b < 3; b++) {
-        const ang = (b / 3) * Math.PI * 2 + (x % 3) * 0.4;
+        const ang = (b / 3) * Math.PI * 2;
         const len = 15 + b * 4;
         g.lineStyle(2.2, b === 0 ? 0xffffff : a, 0.95);
         g.beginPath();
         g.moveTo(0, 0);
-        let px = 0;
-        let py = 0;
         for (let k = 1; k <= 3; k++) {
-          px = Math.cos(ang) * (len * k) / 3 + (k % 2 === 0 ? 4 : -4);
-          py = Math.sin(ang) * (len * k) / 3 + (k === 2 ? -3 : 2);
-          g.lineTo(px, py);
+          g.lineTo(
+            (Math.cos(ang) * len * k) / 3 + (k % 2 === 0 ? 4 : -4),
+            (Math.sin(ang) * len * k) / 3 + (k === 2 ? -3 : 2),
+          );
         }
         g.strokePath();
       }
-      g.fillStyle(0xffffff, 0.85);
-      g.fillCircle(0, 0, 4);
-      scene.tweens.add({
-        targets: g,
-        scale: 1.45,
-        alpha: 0,
-        duration: 190,
-        onComplete: () => g.destroy(),
-      });
+      g.fillStyle(0xffffff, 0.85).fillCircle(0, 0, 4);
       break;
     }
     case "light": {
-      g.fillStyle(c, 0.75);
-      g.fillCircle(0, 0, 5);
+      g.fillStyle(c, 0.75).fillCircle(0, 0, 5);
       g.lineStyle(2, a, 0.95);
       for (let i = 0; i < 8; i++) {
         const ang = (i / 8) * Math.PI * 2;
         g.lineBetween(Math.cos(ang) * 8, Math.sin(ang) * 8, Math.cos(ang) * 16, Math.sin(ang) * 16);
       }
-      scene.tweens.add({
-        targets: g,
-        scale: 1.7,
-        alpha: 0,
-        duration: 260,
-        ease: "Cubic.easeOut",
-        onComplete: () => g.destroy(),
-      });
-      addRing(scene, x, y, c, 4, 22, 300, 0, 2.6);
       break;
     }
     case "slash": {
-      g.lineStyle(3.2, a, 0.95);
-      g.beginPath();
-      g.arc(0, 0, 13, -1.0, 1.0, false);
-      g.strokePath();
-      g.lineStyle(1.8, c, 0.95);
-      g.beginPath();
-      g.arc(0, 0, 9, -0.8, 0.8, false);
-      g.strokePath();
-      scene.tweens.add({
-        targets: g,
-        scale: 1.55,
-        angle: 25,
-        alpha: 0,
-        duration: 190,
-        ease: "Quad.easeOut",
-        onComplete: () => g.destroy(),
-      });
+      g.lineStyle(3.2, a, 0.95).beginPath().arc(0, 0, 13, -1.0, 1.0, false).strokePath();
+      g.lineStyle(1.8, c, 0.95).beginPath().arc(0, 0, 9, -0.8, 0.8, false).strokePath();
       break;
     }
     case "quake": {
@@ -723,94 +576,184 @@ function spawnImpact(scene: Phaser.Scene, x: number, y: number, spec: AttackSpec
         g.lineBetween(Math.cos(ang) * 4, Math.sin(ang) * 4, Math.cos(ang) * 20, Math.sin(ang) * 20);
         g.lineBetween(Math.cos(ang) * 10, Math.sin(ang) * 10, Math.cos(ang + 0.3) * 16, Math.sin(ang + 0.3) * 16);
       }
-      g.fillStyle(a, 0.55);
-      g.fillCircle(0, 0, 6);
-      scene.tweens.add({
-        targets: g,
-        scale: 1.4,
-        alpha: 0,
-        duration: 320,
-        ease: "Cubic.easeOut",
-        onComplete: () => g.destroy(),
-      });
-      addRing(scene, x, y, a, 5, 24, 340, 0, 2.4);
+      g.fillStyle(a, 0.55).fillCircle(0, 0, 6);
       break;
     }
     case "nature": {
-      addRing(scene, x, y, c, 4, 20, 300, 0, 2.2);
       for (let i = 0; i < 4; i++) {
         const ang = (i / 4) * Math.PI * 2 + 0.8;
         g.fillStyle(i % 2 === 0 ? c : a, 0.9);
         g.fillEllipse(Math.cos(ang) * 10, Math.sin(ang) * 10, 8, 4.5);
       }
-      scene.tweens.add({
-        targets: g,
-        scale: 1.7,
-        alpha: 0,
-        duration: 300,
-        onComplete: () => g.destroy(),
-      });
       break;
     }
     case "blood": {
-      g.fillStyle(c, 0.85);
-      g.fillCircle(0, 0, 6);
+      g.fillStyle(c, 0.85).fillCircle(0, 0, 6);
       for (let i = 0; i < 4; i++) {
         const ang = (i / 4) * Math.PI * 2 + 0.5;
-        g.fillStyle(a, 0.9);
-        g.fillCircle(Math.cos(ang) * 10, Math.sin(ang) * 10, 2.2);
+        g.fillStyle(a, 0.9).fillCircle(Math.cos(ang) * 10, Math.sin(ang) * 10, 2.2);
       }
-      scene.tweens.add({
-        targets: g,
-        scale: 1.55,
-        alpha: 0,
-        duration: 280,
-        onComplete: () => g.destroy(),
-      });
       break;
     }
     case "void": {
-      g.fillStyle(0x0e0018, 0.55);
-      g.fillCircle(0, 0, 9);
-      g.lineStyle(2.4, c, 0.9);
-      g.strokeCircle(0, 0, 11);
+      g.fillStyle(0x0e0018, 0.55).fillCircle(0, 0, 9);
+      g.lineStyle(2.4, c, 0.9).strokeCircle(0, 0, 11);
       for (let i = 0; i < 5; i++) {
         const ang = (i / 5) * Math.PI * 2;
-        g.fillStyle(a, 0.85);
-        g.fillCircle(Math.cos(ang) * 13, Math.sin(ang) * 13, 1.8);
+        g.fillStyle(a, 0.85).fillCircle(Math.cos(ang) * 13, Math.sin(ang) * 13, 1.8);
       }
-      scene.tweens.add({
-        targets: g,
-        scale: 1.7,
-        angle: -60,
-        alpha: 0,
-        duration: 340,
-        onComplete: () => g.destroy(),
-      });
-      break;
-    }
-    case "wave": {
-      g.destroy();
-      addRing(scene, x, y, c, 4, 20, 300, 0, 2.6);
-      addRing(scene, x, y, a, 3, 14, 280, 70, 2);
-      addRing(scene, x, y, c, 2, 9, 240, 140, 1.8);
       break;
     }
     case "star": {
       const pts = starPoints(12, 5);
       fillPolygon(g, pts, c, 0.9);
       strokePolygon(g, pts, a, 1.8, 0.95);
-      scene.tweens.add({
-        targets: g,
-        scale: 1.7,
-        angle: 40,
-        alpha: 0,
-        duration: 250,
-        ease: "Cubic.easeOut",
-        onComplete: () => g.destroy(),
-      });
       break;
     }
+    default:
+      break;
+  }
+}
+
+export function bakeTowerAttacksToAtlas(packer: FxAtlasPacker): void {
+  const allSpecs: AttackSpec[] = [...Object.values(SPECS)];
+  for (const [color, accent] of DAMAGE_FALLBACK) {
+    allSpecs.push({ kind: "orb", impact: "spark", color, accent, duration: 160, trail: 1 });
+  }
+  // Авиаудар дирижабля использует бомбу
+  const airstrikeSpec = SPECS["Дирижабль, ага"];
+  if (airstrikeSpec) {
+    allSpecs.push({ ...airstrikeSpec, kind: "bomb" });
+  }
+
+  for (const spec of allSpecs) {
+    if (spec.kind !== "beam" && spec.kind !== "tongue" && spec.kind !== "airstrike") {
+      const pk = projKey(spec);
+      packer.alloc(pk, 46, 46, (ctx, x, y) => {
+        drawProjectileShape(new CtxGraphics(ctx, x + 23, y + 23), spec);
+      });
+    }
+    if (spec.impact !== "splash" && spec.impact !== "wave") {
+      const ik = impKey(spec);
+      packer.alloc(ik, 46, 46, (ctx, x, y) => {
+        drawImpactShape(new CtxGraphics(ctx, x + 23, y + 23), spec);
+      });
+    }
+  }
+}
+
+function addRing(
+  scene: Phaser.Scene,
+  x: number,
+  y: number,
+  color: number,
+  startRadius: number,
+  endRadius: number,
+  duration: number,
+  delay = 0,
+  _width = 3,
+): void {
+  const ring = acquireFxImage(scene, "fx_ring", x, y, IMPACT_DEPTH);
+  const s0 = startRadius / 28;
+  const s1 = endRadius / 28;
+  ring.setTint(color).setAlpha(0.95).setScale(s0);
+  scene.tweens.add({
+    targets: ring,
+    scale: s1,
+    alpha: 0,
+    duration,
+    delay,
+    ease: "Cubic.easeOut",
+    onComplete: () => releaseFxImage(scene, ring),
+  });
+}
+
+function spawnImpact(scene: Phaser.Scene, x: number, y: number, spec: AttackSpec): void {
+  const c = spec.color;
+  const a = spec.accent;
+
+  if (spec.impact === "splash") {
+    addRing(scene, x, y, c, 4, 18, 280);
+    addRing(scene, x, y, a, 2, 10, 220, 30, 2);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + 0.4;
+      const d = acquireFxImage(scene, "fx_circle", x + Math.cos(ang) * 5, y + Math.sin(ang) * 5, IMPACT_DEPTH);
+      d.setTint(c).setAlpha(0.95).setScale(2.2 / 30);
+      scene.tweens.add({
+        targets: d,
+        x: x + Math.cos(ang) * 16,
+        y: y + Math.sin(ang) * 12,
+        alpha: 0,
+        duration: 280,
+        ease: "Quad.easeOut",
+        onComplete: () => releaseFxImage(scene, d),
+      });
+    }
+    return;
+  }
+
+  if (spec.impact === "wave") {
+    addRing(scene, x, y, c, 4, 20, 300, 0, 2.6);
+    addRing(scene, x, y, a, 3, 14, 280, 70, 2);
+    addRing(scene, x, y, c, 2, 9, 240, 140, 1.8);
+    return;
+  }
+
+  const img = acquireFxImage(scene, impKey(spec), x, y, IMPACT_DEPTH);
+
+  switch (spec.impact) {
+    case "spark":
+      scene.tweens.add({ targets: img, scale: 1.7, alpha: 0, duration: 160, ease: "Quad.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "burst":
+      scene.tweens.add({ targets: img, scale: 1.6, alpha: 0, duration: 240, ease: "Cubic.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "explosion":
+      scene.tweens.add({ targets: img, scale: 2, alpha: 0, duration: 320, ease: "Cubic.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      addRing(scene, x, y, c, 6, 28, 340, 0, 3.5);
+      addRing(scene, x, y, a, 3, 18, 260, 50, 2);
+      break;
+    case "frost":
+      scene.tweens.add({ targets: img, scale: 1.5, angle: 30, alpha: 0, duration: 300, ease: "Quad.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      addRing(scene, x, y, c, 3, 16, 280, 0, 2);
+      break;
+    case "poison":
+      scene.tweens.add({ targets: img, y: y - 8, scale: 1.35, alpha: 0, duration: 340, ease: "Quad.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      addRing(scene, x, y, c, 4, 15, 300, 0, 2);
+      break;
+    case "shadow":
+      scene.tweens.add({ targets: img, scale: 1.75, angle: 45, alpha: 0, duration: 300, ease: "Cubic.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "lightning":
+      scene.tweens.add({ targets: img, scale: 1.45, alpha: 0, duration: 190, onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "light":
+      scene.tweens.add({ targets: img, scale: 1.7, alpha: 0, duration: 260, ease: "Cubic.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      addRing(scene, x, y, c, 4, 22, 300, 0, 2.6);
+      break;
+    case "slash":
+      scene.tweens.add({ targets: img, scale: 1.55, angle: 25, alpha: 0, duration: 190, ease: "Quad.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "quake":
+      scene.tweens.add({ targets: img, scale: 1.4, alpha: 0, duration: 320, ease: "Cubic.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      addRing(scene, x, y, a, 5, 24, 340, 0, 2.4);
+      break;
+    case "nature":
+      addRing(scene, x, y, c, 4, 20, 300, 0, 2.2);
+      scene.tweens.add({ targets: img, scale: 1.7, alpha: 0, duration: 300, onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "blood":
+      scene.tweens.add({ targets: img, scale: 1.55, alpha: 0, duration: 280, onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "void":
+      scene.tweens.add({ targets: img, scale: 1.7, angle: -60, alpha: 0, duration: 340, onComplete: () => releaseFxImage(scene, img) });
+      break;
+    case "star":
+      scene.tweens.add({ targets: img, scale: 1.7, angle: 40, alpha: 0, duration: 250, ease: "Cubic.easeOut", onComplete: () => releaseFxImage(scene, img) });
+      break;
+    default:
+      releaseFxImage(scene, img);
+      break;
   }
 }
 
@@ -837,48 +780,81 @@ function spawnBeam(
   spec: AttackSpec,
   onImpact?: () => void,
 ): void {
-  const g = scene.add.graphics().setDepth(PROJECTILE_DEPTH);
   const dx = tx - ox;
   const dy = ty - oy;
   const len = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-  const nx = -dy / len;
-  const ny = dx / len;
 
-  const drawLine = (width: number, color: number, alpha: number) => {
-    g.lineStyle(width, color, alpha);
-    g.beginPath();
-    g.moveTo(ox, oy);
-    if (spec.jagged) {
-      const steps = Math.max(3, Math.floor(len / 22));
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const jitter = i === steps ? 0 : Phaser.Math.Between(-9, 9);
-        g.lineTo(ox + dx * t + nx * jitter, oy + dy * t + ny * jitter);
-      }
-    } else {
-      g.lineTo(tx, ty);
+  if (spec.jagged) {
+    const nx = -dy / len;
+    const ny = dx / len;
+    const steps = 4;
+    const pts: Array<[number, number]> = [[ox, oy]];
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const jitter = i === steps ? 0 : Phaser.Math.Between(-9, 9);
+      pts.push([ox + dx * t + nx * jitter, oy + dy * t + ny * jitter]);
     }
-    g.strokePath();
-  };
+    const segs: Phaser.GameObjects.Image[] = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[i + 1];
+      const sdx = x2 - x1;
+      const sdy = y2 - y1;
+      const slen = Math.hypot(sdx, sdy);
+      if (slen < 1) continue;
+      const ang = Math.atan2(sdy, sdx);
+      const seg = acquireFxImage(
+        scene,
+        "white_px",
+        (x1 + x2) / 2,
+        (y1 + y2) / 2,
+        PROJECTILE_DEPTH,
+      );
+      seg.setTint(spec.color).setAlpha(0.9).setDisplaySize(slen, 4).setRotation(ang);
+      segs.push(seg);
+    }
+    if (segs.length > 0) {
+      scene.tweens.add({
+        targets: segs,
+        alpha: 0,
+        duration: 180,
+        ease: "Quad.easeOut",
+        onComplete: () => {
+          for (let i = 0; i < segs.length; i++) releaseFxImage(scene, segs[i]);
+        },
+      });
+    }
+  } else {
+    const ang = Math.atan2(dy, dx);
+    const mx = (ox + tx) / 2;
+    const my = (oy + ty) / 2;
 
-  drawLine(10, spec.color, 0.18);
-  drawLine(4.5, spec.color, 0.8);
-  drawLine(1.8, spec.accent, 1);
+    const outer = acquireFxImage(scene, "white_px", mx, my, PROJECTILE_DEPTH);
+    outer.setTint(spec.color).setAlpha(0.25).setDisplaySize(len, 10).setRotation(ang);
+    const inner = acquireFxImage(scene, "white_px", mx, my, PROJECTILE_DEPTH);
+    inner.setTint(spec.accent).setAlpha(0.95).setDisplaySize(len, 3).setRotation(ang);
 
-  g.fillStyle(spec.accent, 0.9);
-  g.fillCircle(ox, oy, 7);
-  g.fillStyle(spec.color, 0.85);
-  g.fillCircle(ox, oy, 12);
-  g.fillStyle(0xffffff, 0.95);
-  g.fillCircle(ox, oy, 4);
+    scene.tweens.add({
+      targets: [outer, inner],
+      alpha: 0,
+      duration: 180,
+      ease: "Quad.easeOut",
+      onComplete: () => {
+        releaseFxImage(scene, outer);
+        releaseFxImage(scene, inner);
+      },
+    });
+  }
 
+  const muzzle = acquireFxImage(scene, "fx_soft_circle", ox, oy, PROJECTILE_DEPTH);
+  muzzle.setTint(spec.color).setAlpha(0.9).setScale(0.42);
   scene.tweens.add({
-    targets: g,
+    targets: muzzle,
     alpha: 0,
     duration: 180,
-    ease: "Quad.easeOut",
-    onComplete: () => g.destroy(),
+    onComplete: () => releaseFxImage(scene, muzzle),
   });
+
   spawnImpact(scene, tx, ty, spec);
   onImpact?.();
 }
@@ -893,46 +869,21 @@ function spawnTongue(
   duration: number,
   onImpact?: () => void,
 ): void {
-  const g = scene.add.graphics().setDepth(PROJECTILE_DEPTH);
   const dx = tx - ox;
   const dy = ty - oy;
   const len = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-  // Лёгкий изгиб языка в сторону, чтобы мультиатака веером смотрелась живее.
-  const curve = Math.min(26, len * 0.12) * ((ox + oy) % 2 === 0 ? 1 : -1);
-  const cx = (ox + tx) / 2 + (-dy / len) * curve;
-  const cy = (oy + ty) / 2 + (dx / len) * curve;
+  const ang = Math.atan2(dy, dx);
+
+  const line = acquireFxImage(scene, "white_px", ox, oy, PROJECTILE_DEPTH);
+  line.setOrigin(0, 0.5).setTint(spec.color).setDisplaySize(1, 3).setRotation(ang);
+  const tip = acquireFxImage(scene, "fx_circle", ox, oy, PROJECTILE_DEPTH);
+  tip.setTint(spec.accent).setScale(3.5 / 30);
 
   const state = { t: 0 };
-  const redraw = () => {
-    g.clear();
+  const updateTongue = () => {
     const t = state.t;
-    const tipX = (1 - t) * (1 - t) * ox + 2 * (1 - t) * t * cx + t * t * tx;
-    const tipY = (1 - t) * (1 - t) * oy + 2 * (1 - t) * t * cy + t * t * ty;
-    const prevX = (1 - t) * (1 - t) * ox + 2 * (1 - t) * t * cx + t * t * ox;
-    const prevY = (1 - t) * (1 - t) * oy + 2 * (1 - t) * t * cy + t * t * oy;
-    g.lineStyle(5, spec.accent, 0.35);
-    g.beginPath();
-    g.moveTo(ox, oy);
-    for (let i = 1; i <= 12; i++) {
-      const k = (i / 12) * t;
-      const px = (1 - k) * (1 - k) * ox + 2 * (1 - k) * k * cx + k * k * tx;
-      const py = (1 - k) * (1 - k) * oy + 2 * (1 - k) * k * cy + k * k * ty;
-      g.lineTo(px, py);
-    }
-    g.strokePath();
-    g.lineStyle(2.6, spec.color, 1);
-    g.beginPath();
-    g.moveTo(ox, oy);
-    for (let i = 1; i <= 12; i++) {
-      const k = (i / 12) * t;
-      const px = (1 - k) * (1 - k) * ox + 2 * (1 - k) * k * cx + k * k * tx;
-      const py = (1 - k) * (1 - k) * oy + 2 * (1 - k) * k * cy + k * k * ty;
-      g.lineTo(px, py);
-    }
-    g.strokePath();
-    g.fillStyle(spec.accent, 1);
-    g.fillCircle(tipX, tipY, 3.2);
-    g.fillCircle(prevX, prevY, 1.5);
+    line.setDisplaySize(Math.max(1, len * t), 3);
+    tip.setPosition(ox + dx * t, oy + dy * t);
   };
 
   scene.tweens.add({
@@ -942,8 +893,11 @@ function spawnTongue(
     yoyo: true,
     hold: 30,
     ease: "Quad.easeOut",
-    onUpdate: redraw,
-    onComplete: () => g.destroy(),
+    onUpdate: updateTongue,
+    onComplete: () => {
+      releaseFxImage(scene, line);
+      releaseFxImage(scene, tip);
+    },
   });
   spawnImpact(scene, tx, ty, spec);
   onImpact?.();
@@ -956,24 +910,23 @@ function spawnAirstrike(
   spec: AttackSpec,
   onImpact?: () => void,
 ): void {
-  // Тень-прицел на земле.
-  const marker = scene.add.graphics({ x: tx, y: ty }).setDepth(4);
-  marker.lineStyle(1.8, spec.accent, 0.7);
-  marker.strokeEllipse(0, 0, 26, 12);
-  marker.lineStyle(1, spec.accent, 0.45);
-  marker.strokeEllipse(0, 0, 14, 6.5);
+  const marker = acquireFxImage(scene, "fx_ring", tx, ty, 4);
+  marker.setTint(spec.accent).setAlpha(0.7).setScale(0.46, 0.22);
   scene.tweens.add({
     targets: marker,
     alpha: 0.25,
     duration: 300,
     yoyo: true,
-    onComplete: () => marker.destroy(),
+    onComplete: () => releaseFxImage(scene, marker),
   });
 
-  // Бомба падает сверху вниз по вертикали.
-  const bomb = scene.add.graphics().setDepth(PROJECTILE_DEPTH);
-  drawProjectile(bomb, { ...spec, kind: "bomb" });
-  bomb.setPosition(tx, ty - 170);
+  const bomb = acquireFxImage(
+    scene,
+    projKey({ ...spec, kind: "bomb" }),
+    tx,
+    ty - 170,
+    PROJECTILE_DEPTH,
+  );
   bomb.setScale(1.1);
   scene.tweens.add({
     targets: bomb,
@@ -981,12 +934,12 @@ function spawnAirstrike(
     scale: 0.9,
     duration: 300,
     ease: "Quad.easeIn",
-  onComplete: () => {
-    bomb.destroy();
-    spawnImpact(scene, tx, ty, spec);
-    onImpact?.();
-  },
-});
+    onComplete: () => {
+      releaseFxImage(scene, bomb);
+      spawnImpact(scene, tx, ty, spec);
+      onImpact?.();
+    },
+  });
 }
 
 function spawnProjectile(
@@ -1005,55 +958,55 @@ function spawnProjectile(
   const baseArc = Math.min(spec.arc ?? 0, dist * 0.55);
   const arc = baseArc * (0.75 + ((params.index ?? 0) % 3) * 0.12);
 
-  const g = scene.add.graphics().setDepth(PROJECTILE_DEPTH);
-  const trailG = spec.trail ? scene.add.graphics().setDepth(EVENT_DEPTH) : null;
-  drawProjectile(g, spec, 0);
+  const img = acquireFxImage(scene, projKey(spec), ox, oy, PROJECTILE_DEPTH);
 
-  const spinning = spec.kind === "coin" || (spec.spin ?? 0) !== 0;
-  const state = { t: 0 };
   const trailDots = spec.trail ?? 0;
+  let trailImgs: Phaser.GameObjects.Image[] | null = null;
+  if (trailDots > 0) {
+    trailImgs = [];
+    for (let i = 1; i <= trailDots; i++) {
+      const fade = 1 - i / (trailDots + 1);
+      const tImg = acquireFxImage(scene, "fx_soft_circle", ox, oy, EVENT_DEPTH);
+      tImg
+        .setTint(spec.accent)
+        .setAlpha(0.38 * fade)
+        .setScale(((5.5 - i * 0.8) * (spec.scale ?? 1)) / 24);
+      trailImgs.push(tImg);
+    }
+  }
+
+  const baseAngle = Math.atan2(dy, dx);
+  const isCoin = spec.kind === "coin";
+  const spin = spec.spin ?? 0;
+  const state = { t: 0 };
 
   const onUpdate = () => {
     const t = state.t;
     const pos = pointOnPath(ox, oy, tx, ty, arc, t);
-    g.setPosition(pos.x, pos.y);
+    img.setPosition(pos.x, pos.y);
 
-    if (spinning) {
-      // Вращение вокруг оси полёта (для монетки — ещё и плоское «сжатие»).
-      if (spec.kind === "coin") {
-        drawProjectile(g, spec, t * (spec.spin ?? 1));
-        g.setRotation(Math.atan2(dy, dx));
-      } else {
-        // Тангенс траектории + собственное вращение.
-        const tanY = dy - arc * 4 * (1 - 2 * t);
-        g.setRotation(Math.atan2(tanY, dx) + t * (spec.spin ?? 0) * Math.PI * 2);
-      }
+    if (isCoin) {
+      const squash = 0.45 + 0.55 * Math.abs(Math.cos(t * (spin || 1) * Math.PI * 2));
+      img.setScale(1, squash).setRotation(baseAngle);
+    } else if (spin !== 0) {
+      const tanY = dy - arc * 4 * (1 - 2 * t);
+      img.setRotation(Math.atan2(tanY, dx) + t * spin * Math.PI * 2);
     } else if (baseArc > 0.5) {
       const tanY = dy - arc * 4 * (1 - 2 * t);
-      g.setRotation(Math.atan2(tanY, dx));
+      img.setRotation(Math.atan2(tanY, dx));
     } else {
-      g.setRotation(Math.atan2(dy, dx));
+      img.setRotation(baseAngle);
     }
 
-    if (spec.kind === "bomb" || spec.kind === "shell") {
-      // Искра/блеск на снаряде мерцает в полёте.
-      drawProjectile(g, spec, t);
-      g.setRotation(
-        spec.kind === "shell" ? t * (spec.spin ?? 2) * Math.PI * 2 : Math.atan2(dy, dx),
-      );
-    }
-
-    if (trailG) {
-      trailG.clear();
-      for (let i = 1; i <= trailDots; i++) {
-        const tt = t - i * 0.055;
-        if (tt < 0) continue;
-        const p = pointOnPath(ox, oy, tx, ty, arc, tt);
-        const fade = 1 - i / (trailDots + 1);
-        trailG.fillStyle(spec.accent, 0.28 * fade);
-        trailG.fillCircle(p.x, p.y, (5.5 - i * 0.8) * (spec.scale ?? 1));
-        trailG.fillStyle(spec.color, 0.22 * fade);
-        trailG.fillCircle(p.x, p.y, (3.4 - i * 0.45) * (spec.scale ?? 1));
+    if (trailImgs) {
+      for (let i = 0; i < trailImgs.length; i++) {
+        const tt = t - (i + 1) * 0.055;
+        if (tt < 0) {
+          trailImgs[i].setVisible(false);
+        } else {
+          const p = pointOnPath(ox, oy, tx, ty, arc, tt);
+          trailImgs[i].setVisible(true).setPosition(p.x, p.y);
+        }
       }
     }
   };
@@ -1065,20 +1018,23 @@ function spawnProjectile(
     duration,
     ease: "Linear",
     onUpdate,
-  onComplete: () => {
-    g.destroy();
-    if (trailG) trailG.destroy();
-    spawnImpact(scene, tx, ty, spec);
-    params.onImpact?.();
-  },
-});
+    onComplete: () => {
+      releaseFxImage(scene, img);
+      if (trailImgs) {
+        for (let i = 0; i < trailImgs.length; i++) {
+          releaseFxImage(scene, trailImgs[i]);
+        }
+      }
+      spawnImpact(scene, tx, ty, spec);
+      params.onImpact?.();
+    },
+  });
 }
 
 /** Запускает визуал основной атаки конкретной башни по конкретной цели. */
 export function spawnBasicAttack(scene: Phaser.Scene, params: BasicAttackParams): void {
   const spec = getSpec(params.name, params.damageType);
 
-  // При мультиатаке разводим точки вылета снарядов небольшим веером.
   const total = params.total ?? 1;
   const idx = params.index ?? 0;
   let ox = params.x;
